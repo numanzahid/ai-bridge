@@ -146,9 +146,23 @@ def terminate_group(pid: int, grace: float = .5) -> dict:
             'scope': 'original process group; detached descendants are not guaranteed'}
 
 
+def cursor_worker(bundle: Path, entry: Path) -> bool:
+    """Recognize the legacy CLI's own persistent worker without inspecting other processes."""
+    try:
+        if (entry / 'exe').resolve(strict=True) != bundle / 'node':
+            return False
+        with (entry / 'cmdline').open('rb') as stream:
+            argv = stream.read(8192).split(b'\0')
+        return (len(argv) == 4 and argv[3] == b'' and
+                argv[1] == os.fsencode(bundle / 'index.js') and argv[2] == b'worker-server')
+    except OSError:
+        return False
+
+
 class Descendants:
     """Observe owned lineage without assuming names identify ownership."""
-    def __init__(self, pid):
+    def __init__(self, pid, cursor_bundle=None):
+        self.cursor_bundle = cursor_bundle
         self.root = pid
         self.root_identity = process_identity(pid)
         self.known = {}
@@ -182,6 +196,8 @@ class Descendants:
                 for pid in children:
                     entry = Path(f'/proc/{pid}')
                     fields = (entry / 'stat').read_text().rsplit(') ', 1)[1].split()
+                    if self.cursor_bundle and cursor_worker(self.cursor_bundle, entry):
+                        continue
                     identity = process_identity(pid)
                     if int(fields[1]) == parent and entry.stat().st_uid == os.getuid() and identity:
                         if len(self.known) >= 256 and pid not in self.known:
@@ -191,6 +207,11 @@ class Descendants:
                         pending.append(pid)
             except (OSError, ValueError, IndexError):
                 continue
+        for pid, identity in list(self.known.items()):
+            # Recheck after spawn as a child can exec the supervisor between samples.
+            if (self.cursor_bundle and identity_matches(pid, identity) and
+                    cursor_worker(self.cursor_bundle, Path(f'/proc/{pid}'))):
+                self.known.pop(pid)
         return {str(pid): identity for pid, identity in self.known.items() if identity_matches(pid, identity)}
 
     def cancel(self):
@@ -236,7 +257,7 @@ class Capture:
 
 def execute(cfg, argv: list[str], cwd: str, timeout: float | None, sudo=False,
             stdin_data=b'', on_output=None, cancel=None, on_start=None, on_privilege=None,
-            track_children=False, on_lineage=None) -> dict:
+            track_children=False, on_lineage=None, cursor_bundle=None) -> dict:
     from .core import child_env
     started = time.monotonic()
     captures = {'stdout': Capture(cfg.capture_bytes), 'stderr': Capture(cfg.capture_bytes)}
@@ -254,11 +275,11 @@ def execute(cfg, argv: list[str], cwd: str, timeout: float | None, sudo=False,
         manager = sudo_command(cfg, wrapped, child_env()) if sudo else _plain(argv, child_env())
         with manager as (command, env):
             return _execute(command, env, cwd, timeout, stdin_data, on_output, cancel,
-                            on_start, on_privilege, privilege, disclose, receipt, started, captures, track_children, on_lineage)
+                            on_start, on_privilege, privilege, disclose, receipt, started, captures, track_children, on_lineage, cursor_bundle)
 
 
 def _execute(command, env, cwd, timeout, stdin_data, on_output, cancel,
-             on_start, on_privilege, privilege, disclose, receipt, started, captures, track_children, on_lineage):
+             on_start, on_privilege, privilege, disclose, receipt, started, captures, track_children, on_lineage, cursor_bundle):
     from .privilege import fields
     cleanup = None
     lineage = None
@@ -276,7 +297,7 @@ def _execute(command, env, cwd, timeout, stdin_data, on_output, cancel,
     try:
         proc = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
-        lineage = Descendants(proc.pid) if track_children else None
+        lineage = Descendants(proc.pid, cursor_bundle) if track_children else None
         def stop_target():
             if not lineage:
                 return terminate_group(proc.pid)

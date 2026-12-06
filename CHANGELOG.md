@@ -5,6 +5,11 @@ see [releasing](docs/releasing.md) for when to bump which part.
 
 ## [Unreleased]
 
+## [3.3.1] - 2026-12-06
+
+### Fixed
+- Keep the native legacy Cursor worker alive without treating its presence as an interrupted turn.
+
 ## [3.3.0] - 2026-12-06
 
 ### Added

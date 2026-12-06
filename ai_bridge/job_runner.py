@@ -164,11 +164,16 @@ def main():
         if process_state.get('descendants') != value:
             process_state['descendants'] = value
             private_json(sidecar_path(root, job_id, 'process'), process_state)
+    cursor_bundle = None
+    if payload.get('agent') == 'cursor':
+        binary = Path(payload['argv'][0]).resolve()
+        if binary.name == 'cursor-agent' and (binary.parent / 'index.js').is_file() and (binary.parent / 'node').is_file():
+            cursor_bundle = binary.parent
     try:
         result = execute(cfg, payload['argv'], payload['cwd'], payload.get('timeout'), payload['sudo'],
                          on_output=recorder.add, cancel=cancelled.is_set, on_start=started, on_privilege=privilege_changed,
                          track_children=bool(payload.get("agent")) and payload.get("track_children", True),
-                         on_lineage=lineage_changed)
+                         on_lineage=lineage_changed, cursor_bundle=cursor_bundle)
     except Exception as error:
         recorder.add('stderr', ('Job startup/execution failed: '+str(error)+'\n').encode())
         from .privilege import initial, fields
