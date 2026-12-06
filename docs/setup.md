@@ -100,10 +100,14 @@ Edit `/etc/ai-bridge/ai-bridge.env` with `sudoedit` (literal values, no shell sy
 | `AI_BRIDGE_CURSOR_HOME` | Legacy Cursor CLI storage |
 | `GROK_HOME` | Grok Build config, skills and local session root (defaults to `~/.grok`) |
 | `AI_BRIDGE_GROK_BIN` | Optional unified Grok Build executable override |
+| `AI_BRIDGE_OPENCODE_BIN` | Optional OpenCode 2.x executable override |
 | `AI_BRIDGE_DISABLED_AGENTS` | Agents to hide, comma-separated |
 
 Agents also honor `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. Client guidance, resources
 and prompts: see the [host guide](../ai_bridge/host_defaults/README.md).
+
+OpenCode is optional. Install OpenCode 2.4.5 or a later 2.x release and set up a
+model under the service account. AI Bridge checks `PATH` and `~/.opencode/bin/opencode`.
 
 ## Remote SSH preparation
 

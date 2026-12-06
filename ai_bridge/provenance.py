@@ -15,19 +15,21 @@ import stat
 import time
 
 UUID = re.compile(r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}')
+OPENCODE_ID = re.compile(r'ses_[a-zA-Z0-9]{6,64}')
 JOB_ID = re.compile(r'[a-z0-9-]{4,40}')
-AGENTS = {'claude', 'codex', 'cursor', 'grok'}
+AGENTS = {'claude', 'codex', 'cursor', 'grok', 'opencode'}
 MAX_JOBS = 64
 MAX_BYTES = 16384
 
 
 def valid_session(agent, sid):
-    return isinstance(agent, str) and agent in AGENTS and isinstance(sid, str) and UUID.fullmatch(sid) is not None
+    pattern = OPENCODE_ID if agent == 'opencode' else UUID
+    return isinstance(agent, str) and agent in AGENTS and isinstance(sid, str) and pattern.fullmatch(sid) is not None
 
 
 def filename(agent, sid):
     if not valid_session(agent, sid):
-        raise ValueError('Use an exact agent and session UUID.')
+        raise ValueError('Use an exact agent and session ID.')
     return hashlib.sha256(f'{agent}:{sid}'.encode('utf-8')).hexdigest() + '.json'
 
 
@@ -72,6 +74,8 @@ def observed_session(agent, line):
         return None
     if agent == 'codex' and event.get('type') == 'thread.started':
         sid = event.get('thread_id')
+    elif agent == 'opencode' and event.get('type') in ('step_start', 'text', 'step_finish'):
+        sid = event.get('sessionID')
     elif agent in ('claude', 'cursor', 'grok') and (
             (event.get('type') == 'system' and event.get('subtype') == 'init') or
             event.get('type') == 'result'):

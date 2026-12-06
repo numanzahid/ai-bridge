@@ -1,7 +1,7 @@
 # AI Bridge
 
 Manage a Linux machine from an AI chat on your phone or laptop, and continue chats
-with coding agents (Claude Code, Codex, Cursor, Grok Build) already installed on it.
+with coding agents (Claude Code, Codex, Cursor, Grok Build, OpenCode) already installed on it.
 
 AI Bridge is a small Python MCP server that gives your MCP client shell commands,
 files, background jobs, SSH and optional coding agents. The client supplies the AI;

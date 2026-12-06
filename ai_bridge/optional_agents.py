@@ -16,7 +16,7 @@ def _load():
 
 
 class OptionalAgents:
-    AGENTS = ('claude', 'codex', 'cursor', 'grok')
+    AGENTS = ('claude', 'codex', 'cursor', 'grok', 'opencode')
     PERMISSIONS = ('full', 'edit', 'readonly')
     INTERACTIVE_AGENTS = ('claude', 'codex')  # mirrors agents.INTERACTIVE_AGENTS
 

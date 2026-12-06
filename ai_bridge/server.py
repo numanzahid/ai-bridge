@@ -547,14 +547,14 @@ def write_file(path: str, content: str, append: bool = False, sudo: bool = False
 # Agent bridge
 # ---------------------------------------------------------------------------
 
-AgentName = Literal["claude", "codex", "cursor", "grok"]
+AgentName = Literal["claude", "codex", "cursor", "grok", "opencode"]
 Permission = Literal["full", "edit", "readonly"]
 
 
 @bridge_tool(annotations=RO)
 def agent_list(show: Literal['agents', 'models', 'tasks'] = 'agents', agent: AgentName | None = None,
                limit: int = 30, offset: int = 0) -> str:
-    """Optional coding agents on this machine (claude, codex, cursor, grok).
+    """Optional coding agents on this machine (claude, codex, cursor, grok, opencode).
 
     show=agents: installed CLIs, versions, running turns and default permission.
     show=models: model choices for one agent (agent required), with source and freshness. Cached
@@ -575,6 +575,9 @@ def agent_list(show: Literal['agents', 'models', 'tasks'] = 'agents', agent: Age
             b = ag.find_binary(a)
             version = ag.version_of(b) if b else None
             rows[a] = {"installed": bool(b), "path": b, "version": version}
+            if a == 'opencode' and version:
+                from .opencode import supported_version
+                rows[a]['supported'] = supported_version(version)
             if version and a == 'cursor':
                 from .grok import unified_version
                 if unified_version(version):
@@ -631,7 +634,7 @@ def agent_send(
     Use for user-requested delegation or another bridge-managed agent session.
     Returns job_id (and the result if it finishes fast).
 
-    agent: claude (Claude Code), codex (OpenAI Codex CLI), cursor (legacy Cursor or Grok compatibility), grok (Grok Build 2.x).
+    agent: claude (Claude Code), codex (OpenAI Codex CLI), cursor (legacy Cursor or Grok compatibility), grok (Grok Build 2.x), opencode (OpenCode 2.4.5+ within 2.x).
     prompt: what the agent should do.
     cwd: project directory; on resume it is inferred from the saved session. A conflicting cwd is rejected.
     task_id: reuse a managed workspace. Without cwd/session/task, a private task is created.
@@ -641,7 +644,7 @@ def agent_send(
                 readonly = analyse/plan only. Default comes from server config.
     model: optional model name for that CLI.
     mode: interactive (default for claude/codex) runs the turn in a normal chat the user can also open in
-      the terminal (claude attach/--resume, codex resume); exec is a one-shot headless run (cursor and grok: exec only).
+      the terminal (claude attach/--resume, codex resume); exec is a one-shot headless run (cursor, grok and opencode: exec only).
     remote: enable Remote Control so the chat can be continued from the Claude app / claude.ai/code or the
       ChatGPT Codex remote. Needs interactive mode. For codex this turns Remote Control on for the shared
       daemon (it restarts once). The result's native.remote_url / native.remote_control reports it.
@@ -686,6 +689,7 @@ def _agent_view(meta: dict, progress_lines: int) -> dict:
     permission_notes = {
         'cursor': 'Legacy Cursor edit and full both use --force.',
         'grok': 'Grok readonly uses plan mode and a read-tool allowlist.',
+        'opencode': 'OpenCode readonly and edit use native tool allowlists. Full uses --auto.',
     }
     view = {
         "job_id": job_id,
@@ -731,6 +735,10 @@ def _agent_view(meta: dict, progress_lines: int) -> dict:
         view["exit_code"] = meta.get("exit_code")
         view["result"] = parsed["final"]
         view["is_error"] = parsed["is_error"] or meta["status"] != "done"
+        if meta['agent'] == 'opencode' and not view['is_error'] and (not parsed['session_id'] or not parsed['final']):
+            view.update(outcome='unverified', errors_or_raw_output=JOBS.tail(job_id, 40),
+                        next='OpenCode exited without a session event or text reply. Inspect the job log before retrying.')
+            return view
         if parsed["stats"]:
             view["stats"] = parsed["stats"]
         if view["is_error"] or not parsed["final"]:

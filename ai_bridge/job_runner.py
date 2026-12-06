@@ -52,6 +52,12 @@ class Recorder:
         try:
             from .agents import parse_output
             parsed = parse_output(self.agent, line.decode(errors='replace'))
+            if (self.agent == 'opencode' and self.provenance_session_id and parsed['session_id']
+                    and parsed['session_id'] != self.provenance_session_id):
+                self.parsed['is_error'] = True
+                if 'OpenCode reported multiple session IDs in one turn.' not in self.parsed['other']:
+                    self.parsed['other'] = (self.parsed['other'] + ['OpenCode reported multiple session IDs in one turn.'])[-40:]
+                return
             for key in ('session_id', 'reported_model', 'final'):
                 if parsed.get(key) is not None:
                     value = parsed[key]
@@ -60,6 +66,8 @@ class Recorder:
                         continue
                     if not isinstance(value,str):
                         value = json.dumps(value,ensure_ascii=False)
+                    if self.agent == 'opencode' and key == 'final' and self.parsed['final']:
+                        value = self.parsed['final'] + '\n' + value
                     if len(value)>65536:
                         self.records_dropped += 1
                     if key != 'session_id' or self.provenance_session_id is None:

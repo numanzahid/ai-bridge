@@ -5,6 +5,11 @@ see [releasing](docs/releasing.md) for when to bump which part.
 
 ## [Unreleased]
 
+## [3.4.0] - 2026-12-06
+
+### Added
+- Support OpenCode 2.x headless turns, exact-ID continuation, local session history and model discovery.
+
 ## [3.3.2] - 2026-12-06
 
 ### Fixed

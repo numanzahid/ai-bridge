@@ -13,7 +13,7 @@ Read as the service user, under `AI_BRIDGE_STATE_DIR` (default `~/.local/state/a
 ```
 
 - Digest: lowercase hex SHA256 of the UTF-8 string, no newline.
-- `agent`: `claude`, `codex`, `cursor` or `grok`. `session_id`: the exact full UUID.
+- `agent`: `claude`, `codex`, `cursor`, `grok` or `opencode`. `session_id`: the exact native ID (OpenCode uses `ses_...`).
 - Only 64-hex `.json` names are records. Ignore hidden `.job-*.json` files.
 
 ## Schema

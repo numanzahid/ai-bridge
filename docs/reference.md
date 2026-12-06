@@ -53,7 +53,7 @@ See the [instruction guide](instructions-guide.md) and [host configuration](../a
 
 ## Coding agents (optional)
 
-Adapters: `claude` (Claude Code), `codex` (Codex CLI), `cursor` (legacy Cursor CLI), and `grok` (unified Grok Build 2.x).
+Adapters: `claude` (Claude Code), `codex` (Codex CLI), `cursor` (legacy Cursor CLI), `grok` (unified Grok Build 2.x), and `opencode` (OpenCode 2.4.5+ within 2.x).
 
 | Tool | Purpose | Example request |
 |---|---|---|
@@ -68,7 +68,7 @@ runner resources), `list_jobs(kind=agent)` and `kill_job`.
 
 **Interactive vs exec.** By default (`mode=interactive`) Claude and Codex turns run in a normal chat you
 can also open yourself: a Claude background session (`claude attach <id>`, `claude --resume`) or a thread
-on the Codex daemon (`codex resume`). `mode=exec` is a one-shot headless run; Cursor and Grok Build use exec mode.
+on the Codex daemon (`codex resume`). `mode=exec` is a one-shot headless run; Cursor, Grok Build, and OpenCode use exec mode.
 
 **Remote Control** (`remote=true`, interactive only) lets you continue the chat from your phone or browser:
 
@@ -113,6 +113,21 @@ mode or Remote Control.
 | `full` | `--dangerously-skip-permissions` | `--dangerously-bypass-approvals-and-sandbox` | `--force` |
 
 These are the CLIs' own flags; they never change the Linux user or limit the system tools.
+
+### OpenCode
+
+Use `agent_list(show="models", agent="opencode")` for the native model catalog.
+Start with `agent_send(agent="opencode", prompt=..., cwd=...)`, then pass the
+returned `ses_...` ID to continue in the saved project. Use `agent_sessions`
+and `agent_history` for local history. AI Bridge checks the exact ID again at
+launch because the native `run --session` can create a missing session. Avoid
+deleting the session in another client during launch.
+
+Read-only turns allow read, glob, and grep. Edit adds file edits. Both use a
+per-turn native tool policy. Full uses the native `--auto` option. These modes
+are native tool controls. OpenCode applies its own policy precedence and runs
+plugins and tools with the service user's OS permissions.
+Use the native terminal picker for interactive access. MCP runs headlessly.
 
 ## Privilege disclosure
 

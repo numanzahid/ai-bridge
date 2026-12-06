@@ -20,7 +20,7 @@ from pathlib import Path
 
 from .execution import probe
 
-AGENTS = ("claude", "codex", "cursor", "grok")
+AGENTS = ("claude", "codex", "cursor", "grok", "opencode")
 PERMISSIONS = ("full", "edit", "readonly")
 
 HOME = Path.home()
@@ -72,6 +72,8 @@ def find_binary(agent: str) -> str | None:
         return shutil.which("claude")
     if agent == "codex":
         return shutil.which("codex")
+    if agent == "opencode":
+        return shutil.which("opencode") or shutil.which(str(HOME / ".opencode/bin/opencode"))
     if agent == "grok":
         for name in ('grok', 'cursor-agent', 'agent'):
             candidate = shutil.which(name)
@@ -122,6 +124,11 @@ def _grok_disabled():
 
 
 def effective_agent(agent, binary):
+    if agent == 'opencode':
+        from .opencode import supported_version
+        if not supported_version(version_of(binary)):
+            raise ValueError('OpenCode support requires CLI 2.4.5 or a later 2.x release.')
+        return agent
     if agent not in ('cursor', 'grok'):
         return agent
     from .grok import unified_version
@@ -139,6 +146,9 @@ def effective_agent(agent, binary):
 
 
 def model_catalog(agent: str) -> dict:
+    if agent == "opencode":
+        from .opencode import models
+        return dict(models(_opencode_binary()), agent=agent)
     from .model_info import discover_models
     binary = find_binary(agent) if agent in ('cursor', 'grok') else None
     backend = effective_agent(agent, binary) if binary else agent
@@ -163,7 +173,11 @@ def build_argv(
     session_id: str | None,
     permission: str,
     model: str | None,
+    *, name: str | None = None,
 ) -> list[str]:
+    if agent == "opencode":
+        from .opencode import build_argv as opencode_argv
+        return opencode_argv(binary, prompt, session_id, permission, model, name)
     p = _safe_prompt(prompt)
     extra = shlex.split(os.environ.get(f"AI_BRIDGE_{agent.upper()}_EXTRA_ARGS", ""))
 
@@ -322,6 +336,19 @@ def parse_output(agent: str, log: str) -> dict:
                 is_error = True
                 raw_other.append(json.dumps(ev)[:500])
 
+        elif agent == "opencode":
+            from .provenance import observed_session
+            session_id = session_id or observed_session(agent, line)
+            part = ev.get("part") if isinstance(ev.get("part"), dict) else {}
+            if t == "text" and isinstance(part.get("text"), str):
+                messages.append(part["text"])
+                progress.append("[text] " + " ".join(part["text"].split())[:200])
+            elif t == "tool_use" and isinstance(part.get("tool"), str):
+                progress.append("[tool] " + part["tool"][:160])
+            elif t == "error":
+                is_error = True
+                raw_other.append(json.dumps(ev.get("error") or ev)[:4000])
+
         elif agent == "codex":
             if t == "thread.started":
                 session_id = ev.get("thread_id") or session_id
@@ -350,7 +377,7 @@ def parse_output(agent: str, log: str) -> dict:
                 raw_other.append(json.dumps(err)[:500] if not isinstance(err, str) else err)
 
     if final is None and messages:
-        final = messages[-1]
+        final = "\n".join(messages) if agent == "opencode" else messages[-1]
     return {
         "session_id": session_id,
         "reported_model": reported_model,
@@ -664,7 +691,18 @@ def cursor_history(session_id: str) -> list[dict]:
         return store.messages()
 
 
+def _opencode_binary():
+    binary = find_binary('opencode')
+    if not binary:
+        raise ValueError('OpenCode CLI is unavailable.')
+    effective_agent('opencode', binary)
+    return binary
+
+
 def list_sessions(agent: str, cwd: str | None, limit: int | None) -> list[dict]:
+    if agent == 'opencode':
+        from .opencode import sessions
+        return sessions(_opencode_binary(), cwd, limit)
     if agent == 'grok':
         from .grok import sessions
         return sessions(cwd, limit)
@@ -689,8 +727,12 @@ def list_sessions(agent: str, cwd: str | None, limit: int | None) -> list[dict]:
 
 def session_info(agent: str, session_id: str) -> dict:
     # Exact IDs only: CLI fuzzy names / --last can silently choose another chat.
-    if not re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", session_id):
+    from .provenance import valid_session
+    if not valid_session(agent, session_id):
         raise ValueError("Use the complete session_id returned by agent_sessions.")
+    if agent == "opencode":
+        from .opencode import session_info as opencode_info
+        return opencode_info(_opencode_binary(), session_id)
     matches = [row for row in list_sessions(agent, None, None) if row["session_id"] == session_id]
     if not matches:
         raise KeyError(f"{agent} session not found locally: {session_id}. No new chat was started.")
@@ -713,6 +755,9 @@ def resume_cwd(agent: str, session_id: str, cwd: str | None) -> str:
 
 def history(agent: str, session_id: str) -> list[dict]:
     info = session_info(agent, session_id)
+    if agent == 'opencode':
+        from .opencode import history as opencode_history
+        return opencode_history(_opencode_binary(), session_id, info.get('cwd'))
     if info.get('source') == 'grok_build':
         from .grok import history as grok_history
         binary = find_binary(agent)

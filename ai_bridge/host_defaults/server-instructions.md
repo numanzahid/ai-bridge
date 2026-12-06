@@ -24,10 +24,10 @@ Guidance:
 - When working through AI Bridge, call list_instructions and read relevant docs with read_file.
   list_instructions(kind=skills) finds local skills. The user's request takes precedence.
 
-Coding agents (optional: claude, codex, cursor, grok):
+Coding agents (optional: claude, codex, cursor, grok, opencode):
 - agent_send starts a turn and returns a job_id. Agent turns are jobs: poll job_status until done,
   stop with kill_job, list with list_jobs(kind=agent). Report the outcome and result.
-- Claude and Codex default to mode=interactive. Grok Build and Cursor use mode=exec.
+- Claude and Codex default to mode=interactive. Grok Build, Cursor and OpenCode use mode=exec.
   remote=true adds Remote Control; report native.remote_url (Claude) or native.remote_control (Codex).
   For Codex this turns Remote Control on for the shared daemon: tell the user first.
 - To continue a chat, use agent_sessions then agent_send with the exact session_id (omit cwd).

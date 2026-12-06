@@ -258,7 +258,7 @@ def start_agent(cfg, jobs, agent, prompt, cwd=None, session_id=None, permission=
             task = tasks.create()
             workdir = task['workspace']
         trusted = None
-        if trust and backend != 'grok':
+        if trust and backend not in ('grok', 'opencode'):
             from .trust import set_trust
             trusted = set_trust(workdir, [agent])
         peers = [m['id'] for m in jobs.list(limit=None, kind='agent')
@@ -266,7 +266,8 @@ def start_agent(cfg, jobs, agent, prompt, cwd=None, session_id=None, permission=
         if mode == 'interactive':
             argv = ag.build_interactive_argv(agent, binary, prompt, session_id, perm, model, name, remote)
         else:
-            argv = ag.build_argv(backend, binary, prompt, session_id, perm, model)
+            argv = ag.build_argv(backend, binary, prompt, session_id, perm, model,
+                                 **({'name': name} if backend == 'opencode' else {}))
         label = f'resume {session_id}' if session_id else 'new turn'
         return jobs.start(argv, workdir, kind='agent',
                           display=f'{backend}: {label} ({mode}{", remote" if remote else ""})',
@@ -348,9 +349,9 @@ class Sessions:
         self.cfg, self.jobs = cfg, jobs
 
     def overlay_path(self, agent, sid):
-        if agent not in ag.AGENTS or not re.fullmatch(r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}', sid):
-            raise ValueError('Use an exact agent and UUID.')
-        from .provenance import prepare_management
+        from .provenance import prepare_management, valid_session
+        if not valid_session(agent, sid):
+            raise ValueError('Use an exact agent and session ID.')
         prepare_management(self.cfg)
         root = private_dir(self.cfg.state_dir / 'management' / 'sessions')
         return root / (hashlib.sha256(f'{agent}:{sid}'.encode()).hexdigest() + '.json')
@@ -428,6 +429,8 @@ class Sessions:
         from .execution import probe
         info = ag.session_info(agent, sid)
         cwd = ag.resume_cwd(agent, sid, None)
+        if agent == 'opencode':
+            raise ValueError('Use the native OpenCode session picker for interactive access.')
         storage = Path(info['storage_path'])
         if storage.is_symlink():
             raise ValueError('Native session storage symlink requires manual inspection.')
