@@ -310,7 +310,7 @@ class ServerGateTests(unittest.TestCase):
 
     def test_bridge_children_are_marked_and_get_no_credentials(self):
         from ai_bridge.core import child_env
-        with patch.dict(os.environ, {'CREDENTIALS_DIRECTORY': '/private', 'AI_BRIDGE_TOKEN': 'x'}):
+        with patch.dict(os.environ, {'CREDENTIALS_DIRECTORY': '/private', 'AI_BRIDGE_TOKEN': 'x', 'SUDO_ASKPASS': '/host/approval-helper'}):
             env = child_env()
         self.assertEqual(env['AI_BRIDGE_CHILD'], '1')
         self.assertNotIn('CREDENTIALS_DIRECTORY', env)

@@ -232,6 +232,7 @@ def start_agent(cfg, jobs, agent, prompt, cwd=None, session_id=None, permission=
     binary = ag.find_binary(agent)
     if not binary:
         raise ValueError('Agent CLI is unavailable.')
+    backend = ag.effective_agent(agent, binary)
     perm = permission or cfg.agent_default_permission
     with management_lock(cfg):
         tasks = Tasks(cfg)
@@ -240,7 +241,9 @@ def start_agent(cfg, jobs, agent, prompt, cwd=None, session_id=None, permission=
             workdir = resolve_cwd(cfg, ag.resume_cwd(agent, session_id, cwd))
             if task and task['workspace'] != workdir:
                 raise ValueError('Task conflicts with the saved session workspace.')
-            busy = jobs.running_for_session(agent, session_id)
+            busy = jobs.running_for_session(backend, session_id)
+            if backend == 'grok' and not busy:
+                busy = jobs.running_for_session('cursor', session_id)
             if busy:
                 raise ValueError(f"Session is busy with job {busy['id']}.")
             task = task or tasks.for_cwd(workdir)
@@ -255,7 +258,7 @@ def start_agent(cfg, jobs, agent, prompt, cwd=None, session_id=None, permission=
             task = tasks.create()
             workdir = task['workspace']
         trusted = None
-        if trust:
+        if trust and backend != 'grok':
             from .trust import set_trust
             trusted = set_trust(workdir, [agent])
         peers = [m['id'] for m in jobs.list(limit=None, kind='agent')
@@ -263,11 +266,11 @@ def start_agent(cfg, jobs, agent, prompt, cwd=None, session_id=None, permission=
         if mode == 'interactive':
             argv = ag.build_interactive_argv(agent, binary, prompt, session_id, perm, model, name, remote)
         else:
-            argv = ag.build_argv(agent, binary, prompt, session_id, perm, model)
+            argv = ag.build_argv(backend, binary, prompt, session_id, perm, model)
         label = f'resume {session_id}' if session_id else 'new turn'
         return jobs.start(argv, workdir, kind='agent',
-                          display=f'{agent}: {label} ({mode}{", remote" if remote else ""})',
-                          extra={'agent': agent, 'session_id': session_id, 'requested_session_id': session_id,
+                          display=f'{backend}: {label} ({mode}{", remote" if remote else ""})',
+                          extra={'agent': backend, 'requested_agent': agent, 'session_id': session_id, 'requested_session_id': session_id,
                                  'mode': mode, 'remote': remote, 'name': name, 'trust': trusted,
                                  'invocation_origin': invocation_origin,
                                  'permission': perm, 'model': model, 'task_id': task['task_id'] if task else None,
@@ -355,7 +358,8 @@ class Sessions:
     def overlay(self, agent, sid, **changes):
         with management_lock(self.cfg):
             info = ag.session_info(agent, sid)
-            path = self.overlay_path(agent, sid)
+            owner_agent = 'grok' if info.get('source') == 'grok_build' else agent
+            path = self.overlay_path(owner_agent, sid)
             value = read_json(path) if path.exists() or path.is_symlink() else {}
             if changes:
                 if 'alias' in changes and changes['alias'] is None:
@@ -376,7 +380,7 @@ class Sessions:
         jobs = self.jobs.list(limit=None, kind='agent')
         indexed = {}
         for job in jobs:
-            if job.get('agent') != agent:
+            if job.get('agent') != agent and not (agent == 'cursor' and job.get('agent') == 'grok'):
                 continue
             observed = job.get('session_id')
             if not observed:
@@ -388,14 +392,17 @@ class Sessions:
             row = dict(original)
             row['bridge_origin'] = None
             sid = row.get('session_id', '')
-            if not valid_session(agent, sid):
+            owner_agent = 'grok' if row.get('source') == 'grok_build' else agent
+            if owner_agent != agent:
+                row['agent'] = owner_agent
+            if not valid_session(owner_agent, sid):
                 out.append(row)
                 continue
             try:
-                row['bridge_origin'] = 'mcp' if provenance.read(agent, sid) else None
+                row['bridge_origin'] = 'mcp' if provenance.read(owner_agent, sid) else None
             except (OSError, ValueError) as error:
                 row['bridge_provenance_error'] = str(error)[:300]
-            path = self.overlay_path(agent, sid)
+            path = self.overlay_path(owner_agent, sid)
             overlay = read_json(path) if path.exists() or path.is_symlink() else {}
             row['archived'] = overlay.get('archived', False)
             if row['archived'] and not include_archived:

@@ -53,7 +53,7 @@ See the [instruction guide](instructions-guide.md) and [host configuration](../a
 
 ## Coding agents (optional)
 
-Adapters: `claude` (Claude Code), `codex` (Codex CLI), `cursor` (Cursor CLI).
+Adapters: `claude` (Claude Code), `codex` (Codex CLI), `cursor` (legacy Cursor CLI), and `grok` (unified Grok Build 2.x).
 
 | Tool | Purpose | Example request |
 |---|---|---|
@@ -68,7 +68,7 @@ runner resources), `list_jobs(kind=agent)` and `kill_job`.
 
 **Interactive vs exec.** By default (`mode=interactive`) Claude and Codex turns run in a normal chat you
 can also open yourself: a Claude background session (`claude attach <id>`, `claude --resume`) or a thread
-on the Codex daemon (`codex resume`). `mode=exec` is a one-shot headless run; Cursor is exec only.
+on the Codex daemon (`codex resume`). `mode=exec` is a one-shot headless run; Cursor and Grok Build use exec mode.
 
 **Remote Control** (`remote=true`, interactive only) lets you continue the chat from your phone or browser:
 
@@ -91,6 +91,20 @@ Claude only runs interactive chats in folders it trusts. Run `claude` once in `~
 - Aliases and archiving are bridge metadata only; native chat history is never changed.
 - Task cleanup is blocked by running/uncertain jobs, processes using the workspace, or mounts.
 - Don't resume a chat that's open in an editor or terminal.
+
+On unified installations, `cursor` remains a compatibility name for sending
+Grok Build turns and listing models. Session listings under `cursor` include
+legacy Cursor and unified Grok records, with a source on each row. Use `grok`
+to list only locally saved unified sessions. History uses native Markdown export.
+A session needs one existing saved workspace for exact-ID continuation. Legacy
+Cursor chats remain readable after migration. Resume them in the native Grok
+interface if the bridge flags them as legacy. Cloud and editor sessions are
+outside this local inventory.
+
+Grok Build uses `plan` with a read-tool allowlist for `readonly`, `acceptEdits`
+for `edit`, and `bypassPermissions` for `full`. The same flags apply when
+`cursor` resolves to Grok Build. Grok Build does not use the bridge's interactive
+mode or Remote Control.
 
 | Permission | claude | codex | cursor |
 |---|---|---|---|

@@ -94,6 +94,31 @@ def parse_cursor_models(output: str) -> list[dict]:
     return models
 
 
+def parse_grok_models(output: str) -> list[dict]:
+    lines = [line.strip() for line in ANSI_RE.sub('', output).splitlines() if line.strip()]
+    try:
+        start = lines.index('Available models:')
+    except ValueError:
+        raise ValueError('Unrecognized Grok model catalog header.') from None
+    rows = []
+    for line in lines[start + 1:]:
+        if line.startswith('Tip:'):
+            break
+        match = re.fullmatch(r'([-*]) ([A-Za-z0-9][A-Za-z0-9._:/+\[\]-]*)( \(default\))?', line)
+        if not match:
+            raise ValueError('Unrecognized Grok model catalog entry.')
+        marker, identifier, default = match.groups()
+        row = {'id': identifier, 'name': identifier}
+        if default:
+            row['is_default'] = True
+        if marker == '*':
+            row['is_cli_current'] = True
+        rows.append(row)
+    if not rows or len({row['id'] for row in rows}) != len(rows):
+        raise ValueError('Empty or duplicate Grok model catalog.')
+    return rows
+
+
 def discover_models(agent: str, *, codex_dir: Path | None = None, binary: str | None = None) -> dict:
     result = {"agent": agent, "status": "unavailable", "source": None,
               "fetched_at": None, "age_seconds": None, "models": []}
@@ -129,20 +154,22 @@ def discover_models(agent: str, *, codex_dir: Path | None = None, binary: str | 
                           age_seconds=_age(fetched))
         except (OSError, ValueError):
             result['note'] = 'No readable, recognized Codex model cache. No model list is inferred from chat history.'
-    elif agent == 'cursor':
-        result['source'] = 'cursor.models_cli'
+    elif agent in ('cursor', 'grok'):
+        result['source'] = f'{agent}.models_cli'
+        label = 'Grok Build' if agent == 'grok' else 'Cursor'
         if not binary:
-            result['note'] = 'Cursor CLI is not installed or not on PATH.'
+            result['note'] = f'{label} CLI is not installed or not on PATH.'
             return result
         try:
             process = probe([binary, 'models'], timeout=20)
             if process['exit_code'] or process['timed_out'] or process['stdout_truncated']:
                 raise ValueError('Model discovery failed')
-            models = parse_cursor_models(process['stdout'])
+            parser = parse_grok_models if agent == 'grok' else parse_cursor_models
+            models = parser(process['stdout'])
             result.update(status='live', models=models, fetched_at=datetime.now(timezone.utc).isoformat(), age_seconds=0)
             result['note'] = 'Account catalog reported by the CLI; identifiers may be aliases. is_cli_current is the CLI setting, not the active model of every saved chat.'
         except (OSError, ValueError, subprocess.SubprocessError):
-            result['note'] = 'Cursor model discovery failed, timed out, or returned an unsupported format. Check CLI login/version; no model IDs are guessed.'
+            result['note'] = f'{label} model discovery failed, timed out, or returned an unsupported format. Check CLI login/version; no model IDs are guessed.'
     else:
         result['note'] = 'No reliable account-aware model catalog interface is configured for this agent. Use a known supported model ID; historical usage does not establish current availability.'
     return result

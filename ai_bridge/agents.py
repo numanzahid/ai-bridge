@@ -20,7 +20,7 @@ from pathlib import Path
 
 from .execution import probe
 
-AGENTS = ("claude", "codex", "cursor")
+AGENTS = ("claude", "codex", "cursor", "grok")
 PERMISSIONS = ("full", "edit", "readonly")
 
 HOME = Path.home()
@@ -72,6 +72,12 @@ def find_binary(agent: str) -> str | None:
         return shutil.which("claude")
     if agent == "codex":
         return shutil.which("codex")
+    if agent == "grok":
+        for name in ('grok', 'cursor-agent', 'agent'):
+            candidate = shutil.which(name)
+            if candidate and binary_is_grok(candidate):
+                return candidate
+        return None
     if agent == "cursor":
         for name in ("cursor-agent", "agent"):
             path = shutil.which(name)
@@ -91,6 +97,8 @@ def find_binary(agent: str) -> str | None:
                     if "cursor" not in out.lower():
                         continue
             return path
+        if not _grok_disabled():
+            return find_binary('grok')
     return None
 
 
@@ -104,13 +112,38 @@ def version_of(binary: str) -> str:
         return "unknown"
 
 
+def binary_is_grok(binary):
+    from .grok import unified_version
+    return bool(binary and unified_version(version_of(binary)))
+
+
+def _grok_disabled():
+    return 'grok' in {name.strip() for name in os.environ.get('AI_BRIDGE_DISABLED_AGENTS', '').split(',')}
+
+
+def effective_agent(agent, binary):
+    if agent not in ('cursor', 'grok'):
+        return agent
+    from .grok import unified_version
+    version = version_of(binary)
+    unified = unified_version(version)
+    if agent == 'grok' and not unified:
+        raise ValueError('Grok support requires the unified Grok Build 2.x CLI.')
+    if not unified and agent == 'cursor' and re.match(r'^grok\s', version):
+        raise ValueError('This executable is not a supported Grok Build 2.x or legacy Cursor CLI.')
+    if unified:
+        if _grok_disabled():
+            raise ValueError('Grok adapter is disabled by AI_BRIDGE_DISABLED_AGENTS.')
+        return 'grok'
+    return agent
+
+
 def model_catalog(agent: str) -> dict:
     from .model_info import discover_models
-    return discover_models(
-        agent,
-        codex_dir=_codex_dir() if agent == 'codex' else None,
-        binary=find_binary('cursor') if agent == 'cursor' else None,
-    )
+    binary = find_binary(agent) if agent in ('cursor', 'grok') else None
+    backend = effective_agent(agent, binary) if binary else agent
+    result = discover_models(backend, codex_dir=_codex_dir() if agent == 'codex' else None, binary=binary)
+    return dict(result, agent=agent)
 
 
 # ---------------------------------------------------------------------------
@@ -159,6 +192,10 @@ def build_argv(
         if session_id:
             return [binary, "exec"] + perm + ["resume"] + common + extra + [session_id, p]
         return [binary, "exec"] + perm + common + extra + [p]
+
+    if agent == 'grok':
+        from .grok import build_argv as grok_argv
+        return grok_argv(binary, p, session_id, permission, model)
 
     if agent == "cursor":
         argv = [binary, "-p", "--output-format", "stream-json", "--trust"]
@@ -251,7 +288,9 @@ def parse_output(agent: str, log: str) -> dict:
             native.update({k: v for k, v in ev.items() if k != "type"})
             continue
 
-        if agent in ("claude", "cursor"):
+        if agent in ("claude", "cursor", "grok"):
+            if agent == 'grok' and t == 'system' and ev.get('subtype') == 'init':
+                reported_model = _model_name(ev.get('model')) or reported_model
             session_id = ev.get("session_id") or ev.get("chatId") or session_id
             if t == "assistant":
                 candidate = _model_name((ev.get("message") or {}).get("model"))
@@ -276,7 +315,7 @@ def parse_output(agent: str, log: str) -> dict:
                     for key in ('errors', 'error', 'message'):
                         if ev.get(key):
                             raw_other.append(json.dumps(ev[key], ensure_ascii=False))
-                for k in ("num_turns", "duration_ms", "total_cost_usd"):
+                for k in ("num_turns", "duration_ms", "total_cost_usd", "usage"):
                     if k in ev:
                         stats[k] = ev[k]
             elif t == "error":
@@ -626,7 +665,26 @@ def cursor_history(session_id: str) -> list[dict]:
 
 
 def list_sessions(agent: str, cwd: str | None, limit: int | None) -> list[dict]:
-    return {"claude": claude_sessions, "codex": codex_sessions, "cursor": cursor_sessions}[agent](cwd, limit)
+    if agent == 'grok':
+        from .grok import sessions
+        return sessions(cwd, limit)
+    if agent == 'cursor':
+        rows = cursor_sessions(cwd, None)
+        binary = find_binary('cursor')
+        if binary_is_grok(binary):
+            for row in rows:
+                row.update(resumable=False, resume_note='Legacy Cursor history is readable. Resume it in Grok Build using native Cursor import/resume.')
+            from .grok import sessions
+            try:
+                native = sessions(cwd, None) if not _grok_disabled() else []
+            except (OSError, ValueError):
+                # A broken unified store must not hide readable legacy history.
+                native = []
+            native_ids = {row['session_id'] for row in native}
+            rows = native + [row for row in rows if row['session_id'] not in native_ids]
+            rows.sort(key=lambda row: row['updated'], reverse=True)
+        return rows[:limit]
+    return {"claude": claude_sessions, "codex": codex_sessions}[agent](cwd, limit)
 
 
 def session_info(agent: str, session_id: str) -> dict:
@@ -654,5 +712,12 @@ def resume_cwd(agent: str, session_id: str, cwd: str | None) -> str:
 
 
 def history(agent: str, session_id: str) -> list[dict]:
-    session_info(agent, session_id)
+    info = session_info(agent, session_id)
+    if info.get('source') == 'grok_build':
+        from .grok import history as grok_history
+        binary = find_binary(agent)
+        if not binary or effective_agent(agent, binary) != 'grok':
+            raise ValueError('Unified Grok Build binary is unavailable.')
+        cwd = info.get('cwd')
+        return grok_history(binary, session_id, cwd if cwd and Path(cwd).is_dir() else str(HOME))
     return {"claude": claude_history, "codex": codex_history, "cursor": cursor_history}[agent](session_id)

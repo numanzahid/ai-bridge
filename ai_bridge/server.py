@@ -547,14 +547,14 @@ def write_file(path: str, content: str, append: bool = False, sudo: bool = False
 # Agent bridge
 # ---------------------------------------------------------------------------
 
-AgentName = Literal["claude", "codex", "cursor"]
+AgentName = Literal["claude", "codex", "cursor", "grok"]
 Permission = Literal["full", "edit", "readonly"]
 
 
 @bridge_tool(annotations=RO)
 def agent_list(show: Literal['agents', 'models', 'tasks'] = 'agents', agent: AgentName | None = None,
                limit: int = 30, offset: int = 0) -> str:
-    """Optional coding agents on this machine (claude, codex, cursor).
+    """Optional coding agents on this machine (claude, codex, cursor, grok).
 
     show=agents: installed CLIs, versions, running turns and default permission.
     show=models: model choices for one agent (agent required), with source and freshness. Cached
@@ -573,7 +573,12 @@ def agent_list(show: Literal['agents', 'models', 'tasks'] = 'agents', agent: Age
     for a in ag.AGENTS:
         try:
             b = ag.find_binary(a)
-            rows[a] = {"installed": bool(b), "path": b, "version": ag.version_of(b) if b else None}
+            version = ag.version_of(b) if b else None
+            rows[a] = {"installed": bool(b), "path": b, "version": version}
+            if version and a == 'cursor':
+                from .grok import unified_version
+                if unified_version(version):
+                    rows[a]["backend"] = 'grok'
         except Exception as error:
             rows[a] = {"installed": None, "path": None, "version": None, "error": str(error)}
     running = [
@@ -626,7 +631,7 @@ def agent_send(
     Use for user-requested delegation or another bridge-managed agent session.
     Returns job_id (and the result if it finishes fast).
 
-    agent: claude (Claude Code), codex (OpenAI Codex CLI), cursor (Cursor CLI).
+    agent: claude (Claude Code), codex (OpenAI Codex CLI), cursor (legacy Cursor or Grok compatibility), grok (Grok Build 2.x).
     prompt: what the agent should do.
     cwd: project directory; on resume it is inferred from the saved session. A conflicting cwd is rejected.
     task_id: reuse a managed workspace. Without cwd/session/task, a private task is created.
@@ -636,7 +641,7 @@ def agent_send(
                 readonly = analyse/plan only. Default comes from server config.
     model: optional model name for that CLI.
     mode: interactive (default for claude/codex) runs the turn in a normal chat the user can also open in
-      the terminal (claude attach/--resume, codex resume); exec is a one-shot headless run (cursor: exec only).
+      the terminal (claude attach/--resume, codex resume); exec is a one-shot headless run (cursor and grok: exec only).
     remote: enable Remote Control so the chat can be continued from the Claude app / claude.ai/code or the
       ChatGPT Codex remote. Needs interactive mode. For codex this turns Remote Control on for the shared
       daemon (it restarts once). The result's native.remote_url / native.remote_control reports it.
@@ -678,6 +683,10 @@ def _agent_view(meta: dict, progress_lines: int) -> dict:
         meta["session_id"] = parsed["session_id"]
         JOBS.save(meta)
 
+    permission_notes = {
+        'cursor': 'Legacy Cursor edit and full both use --force.',
+        'grok': 'Grok readonly uses plan mode and a read-tool allowlist.',
+    }
     view = {
         "job_id": job_id,
         "kind": "agent",
@@ -687,7 +696,8 @@ def _agent_view(meta: dict, progress_lines: int) -> dict:
         "workspace_note": meta.get("workspace_note"),
         "timeout": meta.get("timeout"),
         "timed_out": meta.get("timed_out", False),
-        "agent": meta["agent"],
+        "agent": meta.get("requested_agent") or meta["agent"],
+        "backend": meta["agent"],
         "mode": meta.get("mode") or "exec",
         "remote": meta.get("remote", False),
         "native": parsed.get("native") or None,
@@ -700,7 +710,8 @@ def _agent_view(meta: dict, progress_lines: int) -> dict:
         "cleanup": meta.get('cleanup'),
         "records_dropped": output.get('records_dropped', 0),
         "permission": meta.get('permission'),
-        "permission_note": ('Cursor edit/full both map to --force; native modes are not bridge-enforced host permissions.' if meta['agent'] == 'cursor' else 'Permission maps to native CLI flags; it does not restrict bridge shell/file/sudo tools.'),
+        "permission_note": (permission_notes.get(meta['agent'], 'Permission maps to native CLI flags.') +
+                            ' These flags do not restrict bridge shell, file or sudo tools.'),
         "cwd": meta.get("cwd"),
         "runtime_s": round((meta.get("ended") or time.time()) - meta["started"], 1),
         "wait_deferred": meta.get("wait_deferred", False),
@@ -778,7 +789,7 @@ def agent_sessions(agent: AgentName, cwd: str | None = None, limit: int = 15, of
     payload = {"sessions": page, "total": len(rows), "offset": offset,
                "next_offset": offset + len(page) if offset + len(page) < len(rows) else None}
     if agent == "cursor":
-        payload["note"] = "Local Cursor CLI chats only. Editor/cloud chats are not interchangeable with CLI sessions."
+        payload["note"] = "Legacy local Cursor CLI chats plus local Grok Build chats when Cursor resolves to Grok. Editor/cloud chats are excluded."
     # Keep pages valid JSON and ensure the next cursor never skips rows that
     # would otherwise be removed by the generic output truncator.
     while len(json.dumps(payload, indent=1, ensure_ascii=False, default=str)) > CFG.max_output_chars - 500 and len(page) > 1:

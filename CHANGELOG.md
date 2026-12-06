@@ -5,6 +5,12 @@ see [releasing](docs/releasing.md) for when to bump which part.
 
 ## [Unreleased]
 
+## [3.3.0] - 2026-12-06
+
+### Added
+- Support Grok Build 2.x headless turns, exact-ID continuation, model discovery and local session history.
+- Keep the Cursor tool parameter compatible with unified installations and retain legacy local history.
+
 ## [3.2.3] - 2026-10-26
 
 ### Fixed

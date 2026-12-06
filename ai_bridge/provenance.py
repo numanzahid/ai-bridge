@@ -16,7 +16,7 @@ import time
 
 UUID = re.compile(r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}')
 JOB_ID = re.compile(r'[a-z0-9-]{4,40}')
-AGENTS = {'claude', 'codex', 'cursor'}
+AGENTS = {'claude', 'codex', 'cursor', 'grok'}
 MAX_JOBS = 64
 MAX_BYTES = 16384
 
@@ -72,7 +72,7 @@ def observed_session(agent, line):
         return None
     if agent == 'codex' and event.get('type') == 'thread.started':
         sid = event.get('thread_id')
-    elif agent in ('claude', 'cursor') and (
+    elif agent in ('claude', 'cursor', 'grok') and (
             (event.get('type') == 'system' and event.get('subtype') == 'init') or
             event.get('type') == 'result'):
         if (event.get('session_id') and event.get('chatId') and

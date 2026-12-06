@@ -179,7 +179,7 @@ def child_env() -> dict[str, str]:
     env = {
         k: v
         for k, v in os.environ.items()
-        if not k.startswith("AI_BRIDGE_") and k not in ("CREDENTIALS_DIRECTORY",)
+        if not k.startswith("AI_BRIDGE_") and k not in ("CREDENTIALS_DIRECTORY", "SUDO_ASKPASS")
     }
     env.setdefault("HOME", str(Path.home()))
     env["AI_BRIDGE_CHILD"] = "1"  # the approval CLI refuses to decide from bridge processes

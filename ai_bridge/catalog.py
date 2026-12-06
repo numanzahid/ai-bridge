@@ -28,6 +28,7 @@ def skill_dirs() -> list[Path]:
         Path(os.environ.get("CODEX_HOME") or home / ".codex") / "skills",
         home / ".claude/skills",
         home / ".cursor/skills",
+        Path(os.environ.get("GROK_HOME") or home / ".grok") / "skills",
         home / ".agents/skills",
     ]
 

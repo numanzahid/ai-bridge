@@ -60,6 +60,9 @@ class CursorTests(unittest.TestCase):
         self.project = self.root / 'project with spaces'
         self.project.mkdir()
         self.db = cursor_fixture(self.root / 'chats', self.project)
+        binary = patch.object(agents, 'find_binary', return_value=None)
+        binary.start()
+        self.addCleanup(binary.stop)
 
     def test_ordered_graph_excludes_cache_and_abandoned_blobs(self):
         with Store(self.db) as store:
