@@ -5,6 +5,11 @@ see [releasing](docs/releasing.md) for when to bump which part.
 
 ## [Unreleased]
 
+## [3.3.2] - 2026-12-06
+
+### Fixed
+- Let short-lived legacy Cursor helpers exit after a successful turn before reporting incomplete cleanup.
+
 ## [3.3.1] - 2026-12-06
 
 ### Fixed

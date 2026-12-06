@@ -418,6 +418,12 @@ def _execute(command, env, cwd, timeout, stdin_data, on_output, cancel,
             cleanup['note'] = 'No isolated cgroup: whole-tree cleanup cannot be certified; inspect before retrying.'
         else:
             survivors = list(lineage.sample())
+            if survivors and cursor_bundle and result['exit_code'] == 0:
+                # Give the legacy CLI's short-lived helpers time to exit on their own.
+                deadline = time.monotonic() + 2
+                while survivors and time.monotonic() < deadline:
+                    time.sleep(.1)
+                    survivors = list(lineage.sample())
             if survivors:
                 cleanup = {'complete': False, 'surviving_observed_pids': survivors,
                            'note': 'Agent exited with observed descendants still running; no automatic termination.'}

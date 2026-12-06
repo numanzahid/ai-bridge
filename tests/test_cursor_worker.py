@@ -1,10 +1,12 @@
 import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from ai_bridge.execution import Descendants, cursor_worker
+from ai_bridge.core import Config
+from ai_bridge.execution import Descendants, cursor_worker, execute
 
 
 class CursorWorkerTests(unittest.TestCase):
@@ -44,3 +46,18 @@ class CursorWorkerTests(unittest.TestCase):
         self.assertEqual(result['surviving_observed_pids'], [str(other)])
         self.assertTrue(signal.call_args_list)
         self.assertTrue(all(call.args[0] == other for call in signal.call_args_list))
+
+
+    def test_clean_legacy_turn_waits_briefly_for_helpers(self):
+        lineage = unittest.mock.Mock()
+        lineage.finished_at = False
+        lineage.sample.side_effect = lambda: {} if lineage.finished_at else {'235': {}}
+        # A fake CLI with no real descendants. The simulated helper exits only after the first
+        # post-exit sample, while the original CLI is already done.
+        with tempfile.TemporaryDirectory() as tmp, patch('ai_bridge.execution.Descendants', return_value=lineage), \
+             patch('ai_bridge.execution.time.sleep', side_effect=lambda _: setattr(lineage, 'finished_at', True)):
+            result = execute(Config(token=''), [sys.executable, '-c', 'print("ok")'], tmp, 5,
+                             track_children=True, cursor_bundle=Path('/fixture/cursor'))
+        self.assertEqual(result['exit_code'], 0)
+        self.assertNotIn('cleanup', result)
+        self.assertTrue(lineage.finished_at)
