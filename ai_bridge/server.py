@@ -10,6 +10,7 @@ import hmac
 import json
 import os
 import platform
+import re
 import shutil
 import socket
 import time
@@ -120,11 +121,48 @@ def bridge_tool(**options):
     return register
 
 
-def _out(tool: str, args: dict, payload: dict | str) -> str:
-    from .responses import render
-    text = render(payload, CFG.max_output_chars, REDACT)
+def _render_budget(max_output_bytes: int | None = None) -> int:
+    """Character budget for one rendered response.
+
+    The default profile keeps CFG.max_output_chars unchanged; per-call bounds
+    are the gateway's own concern there. The opt-in compact profile bounds every
+    response to COMPACT_OUTPUT_BYTES, optionally tightened by a caller-supplied
+    max_output_bytes; the full hard safety cap stays active.
+    """
+    from .responses import compact_limit
+    if CFG.response_profile == 'compact':
+        return min(CFG.max_output_chars, compact_limit(max_output_bytes))
+    return CFG.max_output_chars
+
+
+def _out(tool: str, args: dict, payload: dict | str, max_output_bytes: int | None = None) -> str:
+    from .responses import render, render_bytes
+    limit = _render_budget(max_output_bytes)
+    if CFG.response_profile == 'compact':
+        text = render_bytes(payload, limit, REDACT)
+    else:
+        text = render(payload, limit, REDACT)
     audit(CFG, REDACT, tool, args, text)
     return text
+
+
+def _list_cap(requested: int, default_cap: int = 100) -> int:
+    """Maximum page size for list tools; compact profile caps lists at 20 rows."""
+    cap = 20 if CFG.response_profile == 'compact' else default_cap
+    return max(1, min(requested, cap))
+
+
+def _page_over_budget(payload: dict) -> bool:
+    """Whether a candidate page would still need generic truncation after rendering.
+
+    Default profile keeps the original character measure. Compact profile
+    measures encoded UTF-8 bytes against the byte budget, so row-popping stops
+    before the renderer ever has to elide content inside a row or cursor.
+    """
+    text = json.dumps(payload, ensure_ascii=False, indent=1, default=str)
+    if CFG.response_profile == 'compact':
+        return len(text.encode('utf-8', 'replace')) > _render_budget() - 500
+    return len(text) > _render_budget() - 500
 
 
 def _approval(tool: str, args: dict, requested: bool) -> dict | None:
@@ -208,12 +246,12 @@ def _job_view(meta: dict, tail_lines: int = 60) -> dict:
 
 
 def _catalog_page(tool: str, roots: list[Path], key: str, limit: int, offset: int, skills: bool = False) -> str:
-    limit, offset = max(1, min(limit, 100)), max(0, offset)
+    limit, offset = _list_cap(limit), max(0, offset)
     rows = catalog.discover(roots, skills=skills)
     page = rows[offset:offset + limit]
     payload = {"directories": [str(p) for p in roots], key: page, "total": len(rows),
                "offset": offset, "next_offset": offset + len(page) if offset + len(page) < len(rows) else None}
-    while len(json.dumps(payload, ensure_ascii=False, indent=1)) > CFG.max_output_chars - 500 and len(page) > 1:
+    while _page_over_budget(payload) and len(page) > 1:
         page.pop()
         payload["next_offset"] = offset + len(page)
     return _out(tool, {"limit": limit, "offset": offset}, payload)
@@ -247,6 +285,8 @@ def _ssh_result(tool, args, operation):
                                        'sudo_attempted': None, 'sudo_confirmed': False}}
         if ssh_admin.ALIAS.fullmatch(args.get('host', '')):
             result['host'] = args['host']
+    if CFG.response_profile == 'compact':
+        result = _bound_command_output(result)
     return _out(tool, args, result)
 
 
@@ -257,7 +297,7 @@ def ssh_hosts(limit: int = 30, offset: int = 0) -> str:
     Includes are bounded; Match-only and wildcard destinations are excluded. No host is contacted.
     """
     return _ssh_result('ssh_hosts', {'limit': limit, 'offset': offset},
-                       lambda adapter: adapter.hosts(limit, offset))
+                       lambda adapter: adapter.hosts(_list_cap(limit), offset))
 
 
 @bridge_tool(annotations=RW)
@@ -376,7 +416,53 @@ def run_command(command: str, cwd: str | None = None, timeout: int = 120, sudo: 
         r["hint"] = "No sudo password is configured and sudo needs one. See README: Sudo setup."
     if r["timed_out"]:
         r["hint"] = f"Timed out after {timeout}s. Inspect cleanup for termination status. Use start_job for long tasks."
+    if CFG.response_profile == 'compact':
+        r = _bound_command_output(r)
     return _out("run_command", args, r)
+
+
+def _bound_command_output(result: dict) -> dict:
+    """Compact profile: share one 4 KiB budget between stdout and stderr.
+
+    Keeping the bound here means the renderer never has to splice command
+    output, so control fields (exit_code, timed_out, hint, privilege) stay
+    separate and whole. Both ends of each stream are kept, and clipping is
+    reported explicitly with output_truncated plus per-stream flags so
+    callers never mistake a clipped preview for full output.
+    """
+    from .responses import clip_ends
+    budget = max(0, _render_budget() - 1024)
+    stdout = result.get('stdout') if isinstance(result.get('stdout'), str) else ''
+    stderr = result.get('stderr') if isinstance(result.get('stderr'), str) else ''
+
+    def size(text):
+        return len(json.dumps(text, ensure_ascii=False).encode('utf-8', 'replace')) - 2
+
+    sizes = size(stdout), size(stderr)
+    total = sum(sizes)
+    bound = dict(result)
+    if total > budget:
+        stdout_budget = min(sizes[0], budget - min(sizes[1], budget // 2))
+        for key, text, share in (('stdout', stdout, stdout_budget), ('stderr', stderr, budget - stdout_budget)):
+            if size(text) <= share:
+                continue
+            preview_limit = share
+            preview, _ = clip_ends(text, preview_limit)
+            while size(preview) > share:
+                preview_limit //= 2
+                preview, _ = clip_ends(text, preview_limit)
+            bound[key] = preview
+            bound[key + '_truncated'] = True
+    if not any(bound.get(key) for key in ('stdout_truncated', 'stderr_truncated', 'output_truncated')):
+        return bound
+    bound['output_truncated'] = True
+    bound['output_truncation'] = {
+        'limit_bytes': budget,
+        'stdout_bytes': result.get('stdout_bytes', len(stdout.encode('utf-8', 'replace'))),
+        'stderr_bytes': result.get('stderr_bytes', len(stderr.encode('utf-8', 'replace'))),
+        'next': 'Use start_job and job_status(log_offset=...) for the saved output.',
+    }
+    return bound
 
 
 @bridge_tool(annotations=RW)
@@ -400,29 +486,58 @@ def start_job(command: str, cwd: str | None = None, sudo: bool = False) -> str:
     return _out("start_job", args, _job_view(meta, tail_lines=0))
 
 
+def _log_page(job_id: str, offset: int, max_bytes: int, generation: str | None, view: dict, budget: int) -> dict:
+    """Return a log page that fits without eliding text or advancing past it."""
+    from .responses import render
+
+    summary = {key: view[key] for key in ('job_id', 'kind', 'agent', 'status', 'outcome',
+                                          'session_id', 'exit_code', 'error') if key in view}
+    size = max(1, min(max_bytes, 4096))
+    while True:
+        chunk = JOBS.log_chunk(job_id, offset, size, generation)
+        page = {**summary, 'log': chunk}
+        text = render(page, 65536, REDACT)
+        if len(text.encode('utf-8', 'replace')) <= budget:
+            return page
+        if size == 1 or 'error' in chunk:
+            return {**summary, 'error': 'Response budget is too small for a log page.'}
+        size = max(1, size // 2)
+        generation = chunk.get('generation')
+
+
 @bridge_tool(annotations=RO)
-def job_status(job_id: str, wait_seconds: int = 0, tail_lines: int = 60, log_offset: int | None = None,
+def job_status(job_id: str, wait_seconds: int = 0, tail_lines: int | None = None, log_offset: int | None = None,
                log_bytes: int = 12000, generation: str | None = None) -> str:
     """Status and output of any background job, including coding-agent turns from agent_send.
 
     wait_seconds: block up to this long (max 110) for the job to finish; poll again while running.
-    tail_lines: recent output lines (max 400). For agent jobs this is the turn's recent activity,
-      plus the final answer, outcome, session_id and verified runner resources.
+    tail_lines: recent output lines (max 400); null means 60 (0 in compact profile). For agent jobs
+      this is the turn's recent activity, plus the final answer, outcome, session_id and verified
+      runner resources.
     log_offset: page the full saved output instead (start at 0, follow next_offset_bytes and pass
-      the returned generation). Truncated logs keep the head and tail only.
+      the returned generation). Truncated logs keep the head and tail only; compact profile bounds
+      each page to 4096 bytes.
     """
     args = {"job_id": job_id, "wait_seconds": wait_seconds, "log_offset": log_offset}
     try:
         meta = _wait_job(job_id, min(max(wait_seconds, 0), 110))
     except (KeyError, ValueError, OSError) as e:
         return _out("job_status", args, {"error": str(e)})
+    if tail_lines is None:
+        # Compact profile returns a summary with no output tail; logs are paged explicitly.
+        tail_lines = 0 if CFG.response_profile == 'compact' else 60
     tail_lines = min(max(tail_lines, 0), 400)
+    if CFG.response_profile == 'compact':
+        log_bytes = min(log_bytes, 4096)
     if meta.get("kind") == "agent":
         view = _agent_view(meta, tail_lines if log_offset is None else 0)
     else:
         view = _job_view(meta, tail_lines if log_offset is None else 0)
     if log_offset is not None:
-        view["log"] = JOBS.log_chunk(job_id, log_offset, log_bytes, generation)
+        if CFG.response_profile == 'compact':
+            view = _log_page(job_id, log_offset, log_bytes, generation, view, _render_budget())
+        else:
+            view["log"] = JOBS.log_chunk(job_id, log_offset, log_bytes, generation)
     return _out("job_status", args, view)
 
 
@@ -442,7 +557,7 @@ def list_jobs(limit: int = 20, kind: Literal['command', 'agent'] | None = None) 
             "started": _fmt_time(m.get("started")),
             **job_fields(m),
         }
-        for m in JOBS.list(limit=min(limit, 100), kind=kind)
+        for m in JOBS.list(limit=_list_cap(limit), kind=kind)
     ]
     return _out("list_jobs", {"limit": limit, "kind": kind}, rows)
 
@@ -461,7 +576,8 @@ def kill_job(job_id: str) -> str:
         meta = JOBS.kill(job_id)
     except (KeyError, ValueError, OSError) as e:
         return _out("kill_job", {"job_id": job_id}, {"error": str(e)})
-    return _out("kill_job", {"job_id": job_id}, _job_view(meta, tail_lines=20))
+    tail_lines = 0 if CFG.response_profile == 'compact' else 20
+    return _out("kill_job", {"job_id": job_id}, _job_view(meta, tail_lines=tail_lines))
 
 
 def _file_operation(request: dict, sudo: bool):
@@ -485,13 +601,37 @@ def _file_operation(request: dict, sudo: bool):
     return value
 
 
+READ_RANGE = re.compile(r'^\[lines \d+-(\d+); (more lines available|captured prefix; file byte limit reached)\]'
+                        r'(?:\n\[sha256: [0-9a-f]{64}\])?\Z', re.MULTILINE)
+
+
+def _read_continuation(body: str, extra: dict | None = None) -> dict | str:
+    """Return a line cursor only when the complete page will be delivered."""
+    from .responses import render
+
+    match = READ_RANGE.search(body)
+    if not match:
+        return {'content': body, **extra} if extra is not None else body
+    payload = {'content': body, **(extra or {})}
+    next_line = int(match.group(1)) + 1
+    candidate = {**payload, 'next_start_line': next_line}
+    encoded = render(candidate, 512 * 1024, REDACT).encode('utf-8', 'replace')
+    if match.group(2) == 'more lines available' and len(encoded) <= _render_budget():
+        return candidate
+    payload['truncated'] = True
+    payload['next'] = 'Use a smaller max_lines or read byte ranges with run_command.'
+    return payload
+
+
 @bridge_tool(annotations=RO)
-def read_file(path: str, start_line: int = 1, max_lines: int = 400, sudo: bool = False,
+def read_file(path: str, start_line: int = 1, max_lines: int | None = None, sudo: bool = False,
               include_hash: bool = False) -> str:
     """Read a regular text file on the AI Bridge host, with line numbers and bounded bytes.
 
     sudo=true requests approved root access for protected files on that host.
 
+    max_lines: null means 400 (200 in compact profile, with a next_start_line cursor when
+      more whole lines remain).
     include_hash optionally scans the entire file for a SHA256 to use with an atomic write.
     Large files report that only a prefix was captured; use shell tools for arbitrary ranges.
     For an authorized read requiring administrator access, set sudo=true. On
@@ -502,12 +642,20 @@ def read_file(path: str, start_line: int = 1, max_lines: int = 400, sudo: bool =
     blocked = _approval('read_file', {'path': os.path.expanduser(path)}, sudo)
     if blocked:
         return _out('read_file', args, {**blocked, **privilege_fields(privilege_initial(True))})
+    if max_lines is None:
+        max_lines = 200 if CFG.response_profile == 'compact' else 400
     try:
         result = _file_operation({'operation': 'read', 'path': os.path.expanduser(path),
             'start_line': start_line, 'max_lines': max_lines,
             'max_bytes': max(4096, CFG.capture_bytes//4), 'include_hash': include_hash}, sudo)
     except (OSError, SudoUnavailable, ValueError) as error:
         result = {'error': str(error), **privilege_fields(getattr(error, 'privilege', privilege_initial(sudo)))}
+    if CFG.response_profile == 'compact':
+        if isinstance(result, str):
+            result = _read_continuation(result)
+        elif isinstance(result, dict) and isinstance(result.get('content'), str):
+            body = result.pop('content')
+            result = _read_continuation(body, result)
     return _out('read_file', args, result)
 
 
@@ -563,7 +711,7 @@ def agent_list(show: Literal['agents', 'models', 'tasks'] = 'agents', agent: Age
     Follow next_offset for more models or tasks. Manage agent turns with job_status/list_jobs/kill_job.
     """
     args = {"show": show, "agent": agent, "limit": limit, "offset": offset}
-    limit, offset = max(1, min(limit, 100)), max(0, offset)
+    limit, offset = _list_cap(limit), max(0, offset)
     if show == 'models':
         return _out("agent_list", args, _model_page(agent, limit, offset))
     if show == 'tasks':
@@ -597,7 +745,7 @@ def _page(payload: dict, key: str, rows: list, limit: int, offset: int) -> dict:
     page = rows[offset:offset + limit]
     payload.update({key: page, "total": len(rows), "offset": offset,
                     "next_offset": offset + len(page) if offset + len(page) < len(rows) else None})
-    while len(json.dumps(payload, ensure_ascii=False, indent=1, default=str)) > CFG.max_output_chars - 500 and len(page) > 1:
+    while _page_over_budget(payload) and len(page) > 1:
         page.pop()
         payload["next_offset"] = offset + len(page)
     return payload
@@ -628,6 +776,7 @@ def agent_send(
     mode: Literal['interactive', 'exec'] | None = None,
     remote: bool = False,
     name: str | None = None,
+    max_output_bytes: int | None = None,
 ) -> str:
     """Send a prompt to a coding agent on the AI Bridge host and start a turn.
 
@@ -651,6 +800,8 @@ def agent_send(
     name: display name for the chat (shown in the CLI's resume list and remote session list).
     wait_seconds: wait up to this long (max 110) before returning. Then poll job_status with the job_id;
       stop with kill_job.
+    max_output_bytes: optional tighter bound (512-65536 bytes) for this response in the compact
+      profile; compact responses already fit 4096 bytes. Ignored in the default profile.
     """
     from .management import start_agent
     args = {"agent": agent, "cwd": cwd, "session_id": session_id, "task_id": task_id, "mode": mode, "remote": remote}
@@ -659,9 +810,34 @@ def agent_send(
             meta = start_agent(CFG, JOBS, agent, prompt, cwd, session_id, permission, model, task_id, timeout,
                                invocation_origin="mcp", mode=mode, remote=remote, name=name)
     except Exception as error:
-        return _out('agent_send', args, {'error': str(error)})
+        return _out('agent_send', args, {'error': str(error)}, max_output_bytes=max_output_bytes)
     meta = _wait_job(meta["id"], min(max(wait_seconds, 0), 110))
-    return _out('agent_send', args, _agent_view(meta, 15))
+    view = _agent_view(meta, 5 if CFG.response_profile == 'compact' else 15)
+    if CFG.response_profile == 'compact':
+        view = _compact_view(view)
+    return _out('agent_send', args, view, max_output_bytes=max_output_bytes)
+
+
+def _compact_view(view: dict) -> dict:
+    """Trim bulky free-text fields before the compact hard cap; control fields stay whole."""
+    from .responses import clip_ends
+    trimmed = dict(view)
+    changed = []
+    for field, limit in (('result', 2000), ('errors_or_raw_output', 800)):
+        if isinstance(view.get(field), str):
+            trimmed[field], shortened = clip_ends(view[field], limit)
+            if shortened:
+                changed.append(field)
+    activity = view.get('recent_activity')
+    if isinstance(activity, list):
+        trimmed['recent_activity'] = [clip_ends(str(item), 200)[0] for item in activity[:5]]
+        if trimmed['recent_activity'] != activity:
+            changed.append('recent_activity')
+    if changed:
+        trimmed['truncation'] = {'truncated': True, 'fields': changed}
+        if view.get('job_id'):
+            trimmed['truncation']['next'] = f"Call job_status(job_id={view['job_id']}, log_offset=0) for saved output."
+    return trimmed
 
 
 def _agent_view(meta: dict, progress_lines: int) -> dict:
@@ -786,7 +962,7 @@ def agent_sessions(agent: AgentName, cwd: str | None = None, limit: int = 15, of
     include_archived: also list chats archived with agent_manage.
     Cursor lists local CLI chats, not Cursor editor/cloud chats.
     """
-    limit, offset = max(1, min(limit, 100)), max(0, offset)
+    limit, offset = _list_cap(limit), max(0, offset)
     args = {"agent": agent, "cwd": cwd, "limit": limit, "offset": offset}
     try:
         from .management import Sessions
@@ -800,7 +976,7 @@ def agent_sessions(agent: AgentName, cwd: str | None = None, limit: int = 15, of
         payload["note"] = "Legacy local Cursor CLI chats plus local Grok Build chats when Cursor resolves to Grok. Editor/cloud chats are excluded."
     # Keep pages valid JSON and ensure the next cursor never skips rows that
     # would otherwise be removed by the generic output truncator.
-    while len(json.dumps(payload, indent=1, ensure_ascii=False, default=str)) > CFG.max_output_chars - 500 and len(page) > 1:
+    while _page_over_budget(payload) and len(page) > 1:
         page.pop()
         payload["next_offset"] = offset + len(page)
     return _out("agent_sessions", args, payload)
@@ -851,18 +1027,27 @@ def agent_manage(
 def agent_history(
     agent: AgentName,
     session_id: str,
-    last_n: int = 30,
-    include_tools: bool = True,
-    max_chars_per_message: int = 2000,
+    last_n: int | None = None,
+    include_tools: bool | None = None,
+    max_chars_per_message: int | None = None,
     offset: int = 0,
 ) -> str:
     """Read the conversation of one agent session: user prompts, agent replies, and (optionally) tool actions.
 
-    last_n: how many entries to return (max 300).
+    last_n: how many entries to return (max 300); null means 30 (10 in compact profile).
+    include_tools: null means true (false in compact profile: user and agent messages only).
+    max_chars_per_message: per-message text cap (max 10000); null means 2000 (400 in compact profile).
     offset: skip this many entries from the end to page backward through history.
     Reads stored history without starting or modifying the agent session.
     """
     args = {"agent": agent, "session_id": session_id, "last_n": last_n}
+    compact = CFG.response_profile == 'compact'
+    if last_n is None:
+        last_n = 10 if compact else 30
+    if include_tools is None:
+        include_tools = not compact
+    if max_chars_per_message is None:
+        max_chars_per_message = 400 if compact else 2000
     try:
         info = ag.session_info(agent, session_id)
         msgs = ag.history(agent, session_id)
@@ -884,7 +1069,7 @@ def agent_history(
     payload = {"session_id": session_id, "session": info, "total_entries": total,
                "showing": len(msgs), "offset": offset,
                "next_offset": offset + len(msgs) if start > 0 else None, "entries": msgs}
-    while len(json.dumps(payload, indent=1, ensure_ascii=False, default=str)) > CFG.max_output_chars - 500 and len(msgs) > 1:
+    while _page_over_budget(payload) and len(msgs) > 1:
         msgs.pop(0)
         payload["showing"] = len(msgs)
         payload["next_offset"] = offset + len(msgs)

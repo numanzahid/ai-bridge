@@ -46,6 +46,9 @@ class Config:
     retention_days: int = 0
     audit_bytes: int = 2097152
     tasks_dir: Path = Path.home() / ".ai-bridge-tasks"
+    # Opt-in (AI_BRIDGE_RESPONSE_PROFILE=compact): smaller backend responses for
+    # gateway callers that bound results themselves. Unknown values stay default.
+    response_profile: str = "default"
     # Opt-in (AI_BRIDGE_TRUST_TASKS=1): mark bridge-created task folders trusted for agent CLIs.
     trust_tasks: bool = False
     # Privileged calls wait for a root-owned decision made on the host (see approvals.py).
@@ -86,6 +89,7 @@ class Config:
             job_log_bytes=max(8192, int(_env("AI_BRIDGE_JOB_LOG_BYTES", "4194304"))),
             retention_days=max(0, int(_env("AI_BRIDGE_RETENTION_DAYS", "0"))),
             audit_bytes=max(4096, int(_env("AI_BRIDGE_AUDIT_BYTES", "2097152"))),
+            response_profile='compact' if _env("AI_BRIDGE_RESPONSE_PROFILE").lower() == 'compact' else 'default',
         )
 
 
