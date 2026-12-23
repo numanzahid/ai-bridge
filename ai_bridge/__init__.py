@@ -1,6 +1,6 @@
 """AI Bridge - remote MCP server for shell, sudo, files and local coding agents."""
 
-__version__ = "3.5.0"
+__version__ = "4.0.0"
 __title__ = "AI Bridge"
 __author__ = "Numan Zahid"
 __url__ = "https://zahid.dev"

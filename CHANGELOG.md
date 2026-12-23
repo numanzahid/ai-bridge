@@ -5,6 +5,19 @@ see [releasing](docs/releasing.md) for when to bump which part.
 
 ## [Unreleased]
 
+## [4.0.0] - 2026-12-24
+
+### Changed
+- **Breaking, gateway only:** `manage` and `remove` replace `job` and `agent_manage`. `manage` lists
+  and reads jobs and renames or unarchives chats; `remove` stops jobs, archives chats and deletes
+  task workspaces. Grant names are unchanged. Refresh the connector after updating.
+- Gateway `list_hosts` shows each host's optional `purpose` and only the operations it does not allow.
+- Describe the gateway's `generation`, `mode`, `remote`, `confirm` and `allow_uninspectable` arguments.
+
+### Fixed
+- Gateway instructions again say to confirm high-risk destructive actions, and to call
+  `list_instructions` before working on a host.
+
 ## [3.5.0] - 2026-12-23
 
 ### Added
