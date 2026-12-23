@@ -21,16 +21,19 @@ class GrokTests(unittest.TestCase):
         self.store = self.root / 'grok' / 'agent-host' / 'sessions'
         with patch.dict('os.environ', GROK_HOME=str(self.root / 'grok')):
             self.assertEqual(grok.sessions(None, None), [])
+        for directory in (self.store.parent.parent, self.store.parent, self.store):
+            directory.mkdir(mode=0o700)
         self.marker = self.make_session(SID)
 
     def make_session(self, sid, **values):
         path = self.store / sid
-        path.mkdir(parents=True)
+        path.mkdir(mode=0o700)
         marker = path / 'meta.json'
+        marker.touch(mode=0o600)
         marker.write_text(json.dumps(dict(schemaVersion=1, sessionId=sid, origin='host-native',
                                           workspacePaths=[str(self.project)], latestRootBlobIdHex='a'*64,
                                           title='Fixture', **values)))
-        (path / 'session.sqlite').touch()
+        (path / 'session.sqlite').touch(mode=0o600)
         return marker
 
     def test_inventory_checks_workspace_schema_and_owned_store(self):
