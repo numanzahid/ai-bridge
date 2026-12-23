@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import selectors
 import secrets
 import signal
@@ -29,6 +30,44 @@ def deployment_lock(root):
     with os.fdopen(fd,'w') as stream:
         fcntl.flock(stream,fcntl.LOCK_EX)
         yield
+
+
+# Only folders that stage() created are ever removed.
+RELEASE_NAME=re.compile(r'\d{8}T\d{6}Z-[\w.-]+')
+
+
+def releases_in_use(root, proc=Path('/proc')):
+    """Names of releases that a readable process runs from, has loaded or sits in."""
+    pattern=re.compile(re.escape(str(Path(root).resolve()/'releases'))+r'/([^/\0\s:]+)')
+    names=set()
+    for entry in Path(proc).glob('[0-9]*'):
+        texts=[]
+        for item in ('cmdline','environ','maps'):
+            try:texts.append((entry/item).read_bytes().decode(errors='replace'))
+            except OSError:pass
+        try:texts.append(os.readlink(entry/'cwd'))
+        except OSError:pass
+        for value in texts:
+            names.update(pattern.findall(value))
+    return names
+
+
+def prune(root, named=(), proc=Path('/proc')):
+    """Remove releases other than current, previous, those in named and those in use."""
+    root=Path(root).absolute()
+    with deployment_lock(root):
+        if not (root/'current').is_dir():
+            raise ValueError('No current release; nothing was removed.')
+        keep={Path(path).resolve() for path in (root/'current', root/'previous', *named)}
+        in_use=releases_in_use(root,proc)
+        removed=[]
+        for release in sorted((root/'releases').iterdir()):
+            if (release.is_symlink() or not release.is_dir() or not RELEASE_NAME.fullmatch(release.name)
+                    or release.resolve() in keep or release.name in in_use):
+                continue
+            shutil.rmtree(release)
+            removed.append(release.name)
+        return removed
 
 
 def checksums(release):

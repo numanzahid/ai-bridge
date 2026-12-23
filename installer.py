@@ -251,7 +251,23 @@ class Installer:
             deploy.activate(self.root, previous, rollback=True)
             self.restart()
             raise RuntimeError(f'The new release did not start. {previous.name} is running again.') from None
+        self.clean_up()
         self.complete(info, release)
+
+    def clean_up(self):
+        """Remove old releases after a healthy update. A problem here never fails the update."""
+        releases = self.root / 'releases'
+        try:
+            # The service file may still name an older release, used if the override is removed.
+            named = []
+            if self.unit.is_file():
+                pattern = re.escape(str(releases)) + r'/([^/\s]+)'
+                named = [releases / name for name in re.findall(pattern, self.unit.read_text())]
+            removed = deploy.prune(self.root, named)
+        except (OSError, ValueError) as error:
+            say(f'    Old releases were not cleaned up: {error}')
+            return
+        say(f'    Removed {len(removed)} old release(s). Kept current, previous and any still needed.')
 
     def follow_current(self):
         self.step(1, 2, 'Writing the service override')

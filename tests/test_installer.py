@@ -129,9 +129,11 @@ class InstallerTests(unittest.TestCase):
                 patch.object(deploy, 'stage', return_value=new), patch.object(installer, 'run_command'), \
                 patch.object(self.flow, 'enroll'), patch.object(self.flow, 'local_agent_instructions'), \
                 patch.object(self.flow, 'restart', side_effect=[RuntimeError('timed out'), {}]) as restart, \
-                patch.object(deploy, 'activate') as activate, contextlib.redirect_stdout(io.StringIO()):
+                patch.object(deploy, 'activate') as activate, patch.object(deploy, 'prune') as prune, \
+                contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaisesRegex(RuntimeError, 'is running again'):
                 self.flow.update()
+        prune.assert_not_called()
         activate.assert_called_once_with(self.root, self.release, rollback=True)
         self.assertEqual(restart.call_count, 2)
 
@@ -160,6 +162,38 @@ class InstallerTests(unittest.TestCase):
             subprocess.run([sys.executable, '-c', installer.STORE_PASSWORD, str(target)], input=stdin, check=True)
             self.assertEqual(target.read_bytes(), b'test-only-pw')
             self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+
+    def release_folder(self, number):
+        path = self.root / f'releases/2026010{number}T000000Z-v1.0.0-aaaaaaa{number}'
+        (path / 'app').mkdir(parents=True)
+        return path
+
+    def test_cleanup_keeps_current_previous_named_and_in_use_releases(self):
+        old, named, in_use, previous, current = (self.release_folder(number) for number in range(1, 6))
+        (self.root / 'current').unlink()
+        (self.root / 'current').symlink_to(current)
+        (self.root / 'previous').symlink_to(previous)
+        (self.root / 'releases/notes').mkdir()
+        self.unit.write_text(f'[Service]\nExecStart={named}/venv/bin/python -m ai_bridge\n')
+        proc = self.root / 'proc/100'
+        proc.mkdir(parents=True)
+        (proc / 'cmdline').write_bytes(f'{in_use}/venv/bin/python\0-m\0ai_bridge.job_runner\0'.encode())
+        real = deploy.prune
+        with patch.object(deploy, 'prune', lambda root, keep: real(root, keep, self.root / 'proc')), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            self.flow.clean_up()
+        self.assertFalse(old.exists())
+        for kept in (named, in_use, previous, current, self.release, self.root / 'releases/notes'):
+            self.assertTrue(kept.exists(), kept.name)
+        self.assertIn('Removed 1 old release(s)', output.getvalue())
+
+    def test_cleanup_problem_is_reported_and_removes_nothing(self):
+        old = self.release_folder(1)
+        (self.root / 'current').unlink()
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.flow.clean_up()
+        self.assertTrue(old.exists())
+        self.assertIn('not cleaned up', output.getvalue())
 
     def test_setup_failure_never_restarts_or_reports_success(self):
         with patch.object(self.flow, 'authenticate'), patch.object(self.flow, 'enroll', side_effect=RuntimeError('Setup cancelled')), \

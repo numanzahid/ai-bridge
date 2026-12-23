@@ -80,7 +80,11 @@ the file, run `sudo systemctl daemon-reload`, then `bash install.sh --update`.
 It switches code only: not config, credentials, state, or work already done.
 
 Detached jobs survive restarts (`KillMode=process`) and keep using their release.
-Don't delete a release while its jobs run.
+
+**Old releases:** after an update passes its health check, `--update` deletes all but
+the current and previous releases, any release the service file names, and any that
+a running process still uses. A failed update deletes nothing. `--stage` and
+`--activate` never delete. Don't delete a release by hand while its jobs run.
 
 ## Backups
 

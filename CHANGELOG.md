@@ -8,6 +8,8 @@ see [releasing](docs/releasing.md) for when to bump which part.
 ### Added
 - `install.sh --follow-current`: an opt-in service override so updates and restarts need no password,
   with automatic return to the previous release if a new one does not start.
+- `--update` removes old releases after a passing health check, keeping the current and previous ones,
+  any the service file names and any still in use.
 - `install.sh --set-sudo-password` to save or replace the stored sudo password.
 
 ### Fixed
