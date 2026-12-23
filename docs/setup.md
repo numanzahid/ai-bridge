@@ -69,7 +69,14 @@ the service through systemd `LoadCredential`.
 - **Without one:** only passwordless (`NOPASSWD`) rules work.
 - **Root service:** sudo isn't used.
 
-After changing the password or unit, restart. Staging never updates it.
+To save or replace the password later, run this as the service account. It checks
+the password before storing it and restarts the bridge:
+
+```bash
+bash install.sh --set-sudo-password
+```
+
+After changing the unit, restart. Staging never updates it.
 
 To approve privileged calls from your phone, enroll an authenticator once from a host
 terminal. See [authenticator setup](sudo-approval.md#authenticator-setup).

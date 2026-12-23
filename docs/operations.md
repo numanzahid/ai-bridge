@@ -57,6 +57,25 @@ curl --fail http://127.0.0.1:8765/healthz
 If this host also runs the [gateway](gateway.md), restart it too:
 `systemctl --user restart ai-bridge-gateway`. The installer doesn't.
 
+### Updates without your password
+
+By default the service file names one release, so switching releases needs sudo. To
+let the service account update and restart the bridge by itself, run this once:
+
+```bash
+bash install.sh --follow-current     # asks for your password
+```
+
+It adds `/etc/systemd/system/ai-bridge.service.d/follow-current.conf`, so the service
+starts whatever `current` points to and always restarts. After that `--update`,
+`--activate`, `--rollback` and `--restart` need no password, and `--update` goes back
+to the previous release if the new one does not start.
+
+The trade-off: anything that can run commands as the service account, including an
+MCP client or a local agent, can change the bridge's code, approval checks included,
+and make it live. `sudo systemctl stop ai-bridge` still stops it. To undo, delete
+the file, run `sudo systemctl daemon-reload`, then `bash install.sh --update`.
+
 **Rollback:** `bash install.sh --rollback` (or pass a release path), then restart.
 It switches code only: not config, credentials, state, or work already done.
 

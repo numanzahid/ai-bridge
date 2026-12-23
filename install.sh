@@ -38,6 +38,8 @@ Usage: bash install.sh [OPTION]
   --update                Build, test, activate, restart and verify with progress
   --setup-authenticator   Set up phone codes, restart and verify
   --restart               Restart with service progress and a health check
+  --set-sudo-password     Save or replace the sudo password used for approved commands
+  --follow-current        Let later updates and restarts run without your password
   --stage                 Only build and test; no service changes
   --activate RELEASE      Select a staged release; no restart
   --rollback [RELEASE]    Select an older release; no restart
@@ -45,7 +47,7 @@ Usage: bash install.sh [OPTION]
 HELP
     exit 0
     ;;
-  --update|--setup-authenticator|--restart)
+  --update|--setup-authenticator|--restart|--set-sudo-password|--follow-current)
     [ "$#" -eq 1 ] || die "Unexpected arguments."
     exec python3 -u "$SRC_DIR/installer.py" "${1#--}"
     ;;
@@ -63,6 +65,11 @@ if [ "${1:-}" = "--activate" ] || [ "${1:-}" = "--rollback" ]; then
     SELECTED="$(python3 "$SRC_DIR/deploy.py" "$ACTION" --root "$DATA_DIR" "$RELEASE")"
   else
     SELECTED="$(python3 "$SRC_DIR/deploy.py" "$ACTION" --root "$DATA_DIR")"
+  fi
+  if [ -f "$UNIT_FILE.d/follow-current.conf" ]; then
+    echo "Release selected. The service follows 'current', so no service change is needed."
+    echo "Restart and verify with: bash install.sh --restart"
+    exit 0
   fi
   # Preserve the old unit for first-migration rollback. No config/credential edits.
   say "Updating the service definition (your Linux password may be requested)"
@@ -284,7 +291,7 @@ finally:
 ' "$PASS_FILE"
       echo "Password verified and stored in $PASS_FILE (root only, 600)."
     else
-      echo "That password did not work. Skipping. Re-run the installer to try again."
+      echo "That password did not work. Skipping. Try again later: bash install.sh --set-sudo-password"
     fi
     unset PW
   fi

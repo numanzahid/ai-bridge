@@ -32,6 +32,24 @@ def exists(path):
     return path.exists() or path.is_symlink()
 
 
+OWNED_DROPIN = '# AI-Bridge-owned drop-in\n'
+
+
+def follow_current_dropin(home):
+    """Override written by install.sh --follow-current: start whatever 'current' points to."""
+    current = Path(home)/'.local/share/ai-bridge/current'
+    return ('[Service]\n'
+            'ExecStart=\n'
+            f"ExecStart=/bin/sh -c 'r=$$(readlink -f {current}); "
+            'PYTHONPATH="$$r/app" exec "$$r/venv/bin/python" -m ai_bridge\'\n'
+            'Restart=always\n')
+
+
+def is_follow_current(entry, home):
+    return (entry.name == 'follow-current.conf' and entry.is_file()
+            and entry.read_text().removeprefix(OWNED_DROPIN) == follow_current_dropin(home))
+
+
 def safe_path(path):
     path = Path(path)
     if not path.is_absolute() or '..' in path.parts or str(path) == '/':
@@ -287,9 +305,13 @@ class Plan:
                 trusted(drops)
                 for entry in drops.iterdir():
                     trusted(entry)
-                    if not entry.is_file() or not entry.read_text().startswith('# AI-Bridge-owned drop-in\n'):
+                    if is_follow_current(entry, home):
+                        continue
+                    if not entry.is_file() or not entry.read_text().startswith(OWNED_DROPIN):
                         raise Refusal(f'Unmanaged service drop-in: {entry}; review/remove it manually first.')
                 for entry in drops.iterdir():
+                    if is_follow_current(entry, home):
+                        continue
                     for line in entry.read_text().splitlines():
                         key, sep, value = line.partition('=')
                         if sep and key.strip() not in ('RestartSec', 'TimeoutStartSec', 'TimeoutStopSec', 'MemoryMax', 'CPUQuota'):

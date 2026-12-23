@@ -154,6 +154,17 @@ class UninstallTests(unittest.TestCase):
         with self.assertRaisesRegex(removal.Refusal, 'lifecycle'):
             self.plan()
 
+    def test_exact_follow_current_override_is_recognized(self):
+        drops = self.layout.unit.with_name('ai-bridge.service.d'); drops.mkdir()
+        entry = drops/'follow-current.conf'
+        self.dropins = str(entry)
+        for marker in ('', removal.OWNED_DROPIN):
+            entry.write_text(marker + removal.follow_current_dropin(self.home))
+            self.assertIn(str(drops), {row['path'] for row in self.plan().targets})
+        entry.write_text(removal.follow_current_dropin(self.home) + 'User=other\n')
+        with self.assertRaisesRegex(removal.Refusal, 'Unmanaged service drop-in'):
+            self.plan()
+
     def test_running_uncertain_and_corrupt_jobs_block_without_pid_signals(self):
         for meta in ({'status':'running', 'pid':os.getpid()}, {'status':'cleanup_incomplete'}, {'status':'lost'}):
             (self.state/'jobs/legacy-job.json').write_text(json.dumps(meta))

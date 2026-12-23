@@ -5,6 +5,14 @@ see [releasing](docs/releasing.md) for when to bump which part.
 
 ## [Unreleased]
 
+### Added
+- `install.sh --follow-current`: an opt-in service override so updates and restarts need no password,
+  with automatic return to the previous release if a new one does not start.
+- `install.sh --set-sudo-password` to save or replace the stored sudo password.
+
+### Fixed
+- Uninstall accepts the follow-current override.
+
 ## [4.0.0] - 2026-12-24
 
 ### Changed

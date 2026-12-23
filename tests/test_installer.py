@@ -26,7 +26,10 @@ class InstallerTests(unittest.TestCase):
         self.env = self.root / 'bridge.env'
         self.env.write_text('AI_BRIDGE_TOKEN=fake-token-never-print\nAI_BRIDGE_SUDO_TOTP_SECRET=fake-key-never-print\n'
                             'AI_BRIDGE_STATE_DIR=/custom/state\n')
-        self.flow = installer.Installer(source=self.root / 'source', root=self.root, env_file=self.env)
+        # Never look at the real system unit: the test host may follow 'current' itself.
+        self.unit = self.root / 'ai-bridge.service'
+        self.flow = installer.Installer(source=self.root / 'source', root=self.root, env_file=self.env,
+                                        unit=self.unit)
 
     def test_update_runs_all_steps_and_reports_verified_completion(self):
         (self.release / 'test-summary.json').write_text(json.dumps(dict(passed=9, failed=0, errors=0, skipped=1)))
@@ -99,6 +102,64 @@ class InstallerTests(unittest.TestCase):
                 patch.object(installer, 'run_command'), contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaisesRegex(RuntimeError, 'failed to start'):
                 self.flow.restart()
+
+    def follow(self):
+        self.flow.drop_in.parent.mkdir()
+        self.flow.drop_in.write_text('[Service]\n')
+
+    def test_following_current_restarts_without_sudo(self):
+        self.follow()
+        old = {'ActiveState': 'active', 'SubState': 'running', 'MainPID': '11'}
+        new = dict(old, MainPID='22', ExecStart='/bin/sh -c wrapper')
+        with patch.object(installer, 'service_state', side_effect=[old, new]), \
+                patch.object(installer, 'process_executable', return_value=str(self.release / 'venv/bin/python')), \
+                patch.object(installer, 'live_info', return_value={'bridge_version': '3.2.1'}), \
+                patch.object(installer.os, 'kill') as kill, patch.object(installer, 'run_command') as command, \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.flow.authenticate()
+            self.flow.restart()
+        kill.assert_called_once_with(11, installer.signal.SIGTERM)
+        command.assert_not_called()
+
+    def test_following_current_goes_back_when_the_new_release_does_not_start(self):
+        self.follow()
+        new = self.root / 'releases/newer'
+        new.mkdir()
+        with patch.object(self.flow, 'authenticate'), patch.object(deploy.versioning, 'check', return_value='3.2.2'), \
+                patch.object(deploy, 'stage', return_value=new), patch.object(installer, 'run_command'), \
+                patch.object(self.flow, 'enroll'), patch.object(self.flow, 'local_agent_instructions'), \
+                patch.object(self.flow, 'restart', side_effect=[RuntimeError('timed out'), {}]) as restart, \
+                patch.object(deploy, 'activate') as activate, contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(RuntimeError, 'is running again'):
+                self.flow.update()
+        activate.assert_called_once_with(self.root, self.release, rollback=True)
+        self.assertEqual(restart.call_count, 2)
+
+    def test_sudo_password_is_verified_before_it_is_stored_and_never_printed(self):
+        self.unit.write_text('[Service]\nLoadCredential=sudo_pass:/etc/ai-bridge/sudo.pass\n')
+        for code, stored in ((1, False), (0, True)):
+            with self.subTest(code=code), patch.object(installer.getpass, 'getpass', return_value='test-only-pw'), \
+                    patch.object(installer.os, 'geteuid', return_value=1000), \
+                    patch.object(installer.subprocess, 'run',
+                                 return_value=subprocess.CompletedProcess([], code)) as run, \
+                    patch.object(self.flow, 'restart', return_value={'bridge_version': '3.2.1'}), \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                if stored:
+                    self.flow.set_sudo_password(account='someone')
+                else:
+                    with self.assertRaisesRegex(ValueError, 'did not work'):
+                        self.flow.set_sudo_password(account='someone')
+                self.assertEqual(run.call_count, 2 if stored else 1)
+                self.assertNotIn('test-only-pw', output.getvalue())
+                for call in run.call_args_list:
+                    self.assertNotIn('test-only-pw', call.args[0])
+
+    def test_stored_password_is_the_last_stdin_line_in_a_private_file(self):
+        target = self.root / 'synthetic-credential'
+        for stdin in (b'test-only-pw\ntest-only-pw', b'test-only-pw'):
+            subprocess.run([sys.executable, '-c', installer.STORE_PASSWORD, str(target)], input=stdin, check=True)
+            self.assertEqual(target.read_bytes(), b'test-only-pw')
+            self.assertEqual(target.stat().st_mode & 0o777, 0o600)
 
     def test_setup_failure_never_restarts_or_reports_success(self):
         with patch.object(self.flow, 'authenticate'), patch.object(self.flow, 'enroll', side_effect=RuntimeError('Setup cancelled')), \
