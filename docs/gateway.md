@@ -27,16 +27,19 @@ For a single machine, register the standalone bridge directly ([setup](setup.md)
 
 | Tool | Purpose | Main arguments |
 |---|---|---|
-| `list_hosts` | List hosts, or show one host's system facts | `host` (optional) |
+| `list_hosts` | List hosts and what each is for, or show one host's system facts | `host` (optional) |
 | `run_command` | Run a shell command, now or as a background job | `command`, `cwd`, `sudo`, `background` |
-| `job` | List, check, read logs from, or stop jobs | `action`, `job_id` |
+| `manage` | List, check and read logs from jobs; rename or unarchive a chat | `action`, `job_id` |
+| `remove` | Stop a job, archive a chat, or delete a task workspace | `action` |
 | `agent_read` | List agents, models, task workspaces or chats; read one chat | `view`, `agent`, `session_id` |
 | `agent_send` | Start an agent turn or resume an exact chat | `agent`, `prompt`, `session_id` |
-| `agent_manage` | Alias or archive a chat; clean up a task workspace | `action` |
 | `list_instructions` | List host instruction documents or skills | `kind` |
 | `approve_privileged_request` | Submit an authenticator code for a pending request | `request_id`, `code` |
 
 Every tool except `list_hosts` requires `host`.
+
+`manage` never stops or deletes anything, so you can let your client run it without
+asking. Keep approval on for `remove`, `run_command` and `agent_send`.
 
 ```json
 {"host": "server-b", "command": "docker ps"}
@@ -60,13 +63,13 @@ templates or custom server instructions.
   `max_output_bytes` raises the limit (up to 65536), within the host's own limit.
 - Use `background=true` for long commands or output you want to page through.
   Foreground commands stop at 120 seconds.
-- `job(action="status")` returns no output tail. Read output with `action="logs"`,
+- `manage(action="status")` returns no output tail. Read output with `action="logs"`,
   following `next_offset_bytes` and `generation`.
 - Chat history defaults to 10 messages of 400 characters, without tool events.
 
 ## Set up
 
-Pick one host to run the gateway. It needs an AI Bridge 3.5.0 or later install and
+Pick one host to run the gateway. It needs an AI Bridge 4.0.0 or later install and
 a network path to every other bridge. Run these as the service account.
 
 ### 1. Create the credentials
@@ -94,7 +97,8 @@ arguments, logs, source control and chat.
   "backends": {
     "server-a": {
       "url": "http://127.0.0.1:8765/mcp",
-      "token_file": "server-a.token"
+      "token_file": "server-a.token",
+      "purpose": "Main development machine"
     },
     "server-b": {
       "url": "http://100.64.0.2:8771/mcp",
@@ -115,6 +119,8 @@ arguments, logs, source control and chat.
 - The backend key is the `host` alias: lowercase letters, digits and hyphens.
 - `url` ends in `/mcp`. Use HTTPS for DNS names. Plain HTTP is accepted only for
   loopback and Tailscale IPv4 addresses.
+- `purpose` is optional: up to 200 characters that `list_hosts` shows, so the
+  assistant can pick the right machine.
 - `host_header` satisfies the backend's host check when connecting by IP. Use
   `127.0.0.1:<backend port>`.
 - Token paths are relative to the config folder. The config and token files must
@@ -259,12 +265,12 @@ in `ai-bridge.env` is internal: don't give it to clients.
 
 | Tool | Grants |
 |---|---|
-| `list_hosts` | Lists only granted hosts. System facts need `list_hosts.inspect` |
+| `list_hosts` | Lists only granted hosts, with `not_allowed` for any that have less than full access. System facts need `list_hosts.inspect` |
 | `run_command` | `run_command`; add `run_command.sudo` for `sudo=true` |
-| `job` | `job.list`, `job.status`, `job.logs`, `job.stop` |
+| `manage` | `job.list`, `job.status`, `job.logs`, `agent_manage.alias`, `agent_manage.unarchive` |
+| `remove` | `job.stop`, `agent_manage.archive`, `agent_manage.cleanup_task` |
 | `agent_read` | `agent_read.agents`, `agent_read.models`, `agent_read.tasks`, `agent_read.sessions`, `agent_read.history` |
 | `agent_send` | `agent_send` |
-| `agent_manage` | `agent_manage.alias`, `agent_manage.archive`, `agent_manage.unarchive`, `agent_manage.cleanup_task` |
 | `list_instructions` | `list_instructions` |
 | `approve_privileged_request` | `approve_privileged_request`, which requires `run_command.sudo` on that host |
 

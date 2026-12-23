@@ -25,10 +25,10 @@ __all__ = ["OPERATIONS", "TOOL_NAMES", "GATEWAY_TOOL_NAMES", "register_tools"]
 TOOL_NAMES = (
     "list_hosts",
     "run_command",
-    "job",
+    "manage",
+    "remove",
     "agent_read",
     "agent_send",
-    "agent_manage",
     "list_instructions",
     "approve_privileged_request",
 )
@@ -73,10 +73,23 @@ OutputBytes = Annotated[int, Field(ge=512, le=65536)]
 ForegroundTimeout = Annotated[int, Field(ge=1, le=120)]
 AgentTimeout = Annotated[int, Field(ge=1, le=604800)]
 TotpCode = Annotated[Any, WithJsonSchema({"type": "string", "description": "Six ASCII digits as a string; never echoed."})]
+Generation = Annotated[Optional[NonEmpty], Field(description=(
+    "Log snapshot ID returned by action=logs. Pass it back for the next page; "
+    "if the log changed, restart at log_offset=0."))]
+Mode = Annotated[Optional[AgentMode], Field(description=(
+    "interactive is a normal native chat and the default where the agent supports it; "
+    "exec is a one-shot headless run."))]
+Remote = Annotated[bool, Field(description=(
+    "Turn on remote control so the user can take over the run from the agent's own app. "
+    "Needs mode=interactive."))]
+Confirm = Annotated[bool, Field(description="cleanup_task only: false previews, true deletes.")]
+AllowUninspectable = Annotated[bool, Field(description=(
+    "cleanup_task only, high risk: delete even when some processes cannot be inspected and may "
+    "still use the workspace. Deleting then also needs confirm=true."))]
 
 RO = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True)
 RW = ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True)
-MANAGE = ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True)
+SAFE_WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True)
 
 TOOL_OPTIONS = {"structured_output": False}
 MAX_FOREGROUND_TIMEOUT = 120
@@ -142,7 +155,7 @@ def _cap_command_output(result: dict, limit: int) -> dict:
         "limit_bytes": limit,
         "stdout_bytes": result.get("stdout_bytes", stdout_size),
         "stderr_bytes": result.get("stderr_bytes", stderr_size),
-        "next": "Use background=true and job action=logs for saved output.",
+        "next": "Use background=true and manage action=logs for saved output.",
     }
     return output
 
@@ -183,7 +196,7 @@ def _trim_bulky(result: dict, job_id: str | None = None) -> dict:
         fields.update(changed)
         info.update({"truncated": True, "fields": sorted(fields)})
         if job_id:
-            info["next"] = f'Use job action=logs with job_id="{job_id}" for saved output.'
+            info["next"] = f'Use manage action=logs with job_id="{job_id}" for saved output.'
         output["truncation"] = info
     return output
 
@@ -209,7 +222,7 @@ def register_tools(mcp, gateway):
         """Run a command on one host, or start a background job with background=true.
 
         Foreground output is capped at max_output_bytes. Foreground timeout is capped at 120 seconds;
-        use background=true and poll with job for longer work. After sudo approval, repeat the exact call.
+        use background=true and poll with manage for longer work. After sudo approval, repeat the exact call.
         """
         operation = "run_command.sudo" if sudo else "run_command"
         if background:
@@ -223,27 +236,35 @@ def register_tools(mcp, gateway):
         limit = max(512, min(max_output_bytes, 65536))
         return _cap_command_output(_merge(result, host), limit)
 
-    @mcp.tool(annotations=RW, **TOOL_OPTIONS)
-    async def job(host: Host, action: Literal["list", "status", "logs", "stop"],
-                  job_id: Optional[NonEmpty] = None, limit: Limit = 20,
-                  kind: Optional[Literal["command", "agent"]] = None,
-                  wait_seconds: WaitSeconds = 0, tail_lines: TailLines = 0,
-                  log_offset: Optional[Offset] = None, log_bytes: LogBytes = DEFAULT_OUTPUT_BYTES,
-                  generation: Optional[NonEmpty] = None) -> dict:
-        """List, inspect, log-page, or stop a background job on one host.
+    @mcp.tool(annotations=SAFE_WRITE, **TOOL_OPTIONS)
+    async def manage(host: Host, action: Literal["list", "status", "logs", "alias", "unarchive"],
+                     job_id: Optional[NonEmpty] = None, limit: Limit = 20,
+                     kind: Optional[Literal["command", "agent"]] = None,
+                     wait_seconds: WaitSeconds = 0, tail_lines: TailLines = 0,
+                     log_offset: Optional[Offset] = None, log_bytes: LogBytes = DEFAULT_OUTPUT_BYTES,
+                     generation: Generation = None,
+                     agent: Optional[AgentName] = None, session_id: Optional[NonEmpty] = None,
+                     alias: Optional[NonEmpty] = None) -> dict:
+        """Check jobs and tidy chats on one host. Never stops or deletes anything.
 
+        list, status and logs are for background jobs; alias renames a chat; unarchive restores one.
+        status and logs need job_id; alias and unarchive need agent and session_id.
         status defaults to tail_lines=0; logs page from log_offset=0 with default 4096 bytes.
         """
-        if action not in ("list", "status", "logs", "stop"):
-            return _error("action must be list, status, logs, or stop.", host)
-        if action in ("status", "logs", "stop") and not job_id:
+        if action not in ("list", "status", "logs", "alias", "unarchive"):
+            return _error("action must be list, status, logs, alias, or unarchive.", host)
+        if action in ("status", "logs") and not job_id:
             return _error(f"job_id is required for action={action}.", host)
+        if action in ("alias", "unarchive"):
+            if not agent or not session_id:
+                return _error(f"agent and session_id are required for action={action}.", host)
+            result = await gateway.call(host, f"agent_manage.{action}", "agent_manage", {
+                "action": action, "agent": agent, "session_id": session_id, "alias": alias,
+            })
+            return _merge(result, host, session_id=session_id)
         if action == "list":
             result = await gateway.call(host, "job.list", "list_jobs", {"limit": limit, "kind": kind})
             return _merge(result, host)
-        if action == "stop":
-            result = await gateway.call(host, "job.stop", "kill_job", {"job_id": job_id})
-            return _merge(result, host, job_id=job_id)
         if action == "logs":
             offset = 0 if log_offset is None else log_offset
             result = await gateway.call(host, "job.logs", "job_status", {
@@ -254,6 +275,34 @@ def register_tools(mcp, gateway):
             "job_id": job_id, "wait_seconds": wait_seconds, "tail_lines": tail_lines,
         })
         return _trim_bulky(_merge(result, host, job_id=job_id), job_id)
+
+    @mcp.tool(annotations=RW, **TOOL_OPTIONS)
+    async def remove(host: Host, action: Literal["stop", "archive", "cleanup_task"],
+                     job_id: Optional[NonEmpty] = None, agent: Optional[AgentName] = None,
+                     session_id: Optional[NonEmpty] = None, task_id: Optional[NonEmpty] = None,
+                     confirm: Confirm = False, allow_uninspectable: AllowUninspectable = False) -> dict:
+        """Stop a job, archive a chat, or delete a task workspace on one host. Confirm with the user first.
+
+        stop needs job_id; archive needs agent and session_id; cleanup_task needs task_id and
+        previews unless confirm=true.
+        """
+        if action not in ("stop", "archive", "cleanup_task"):
+            return _error("action must be stop, archive, or cleanup_task.", host)
+        if action == "stop":
+            if not job_id:
+                return _error("job_id is required for action=stop.", host)
+            result = await gateway.call(host, "job.stop", "kill_job", {"job_id": job_id})
+            return _merge(result, host, job_id=job_id)
+        if action == "cleanup_task":
+            if not task_id:
+                return _error("task_id is required for action=cleanup_task.", host)
+        elif not agent or not session_id:
+            return _error("agent and session_id are required for action=archive.", host)
+        result = await gateway.call(host, f"agent_manage.{action}", "agent_manage", {
+            "action": action, "agent": agent, "session_id": session_id,
+            "task_id": task_id, "confirm": confirm, "allow_uninspectable": allow_uninspectable,
+        })
+        return _merge(result, host, session_id=session_id, task_id=task_id)
 
     @mcp.tool(annotations=RO, **TOOL_OPTIONS)
     async def agent_read(host: Host,
@@ -304,11 +353,11 @@ def register_tools(mcp, gateway):
                          cwd: Optional[NonEmpty] = None, session_id: Optional[NonEmpty] = None,
                          permission: Optional[Permission] = None, model: Optional[NonEmpty] = None,
                          wait_seconds: WaitSeconds = 30, task_id: Optional[NonEmpty] = None,
-                         timeout: Optional[AgentTimeout] = None, mode: Optional[AgentMode] = None,
-                         remote: bool = False, name: Optional[NonEmpty] = None) -> dict:
+                         timeout: Optional[AgentTimeout] = None, mode: Mode = None,
+                         remote: Remote = False, name: Optional[NonEmpty] = None) -> dict:
         """Send a prompt to a coding agent on one host and start a turn.
 
-        Returns job_id and session_id when available. Poll with job(action=status); stop with job(stop).
+        Returns job_id and session_id when available. Poll with manage(action=status); stop with remove(action=stop).
         """
         result = await gateway.call(host, "agent_send", "agent_send", {
             "agent": agent, "prompt": prompt, "cwd": cwd, "session_id": session_id,
@@ -317,29 +366,6 @@ def register_tools(mcp, gateway):
         })
         merged = _merge(result, host, session_id=session_id, task_id=task_id)
         return _trim_bulky(merged, merged.get("job_id"))
-
-    @mcp.tool(annotations=MANAGE, **TOOL_OPTIONS)
-    async def agent_manage(host: Host,
-                           action: Literal["alias", "archive", "unarchive", "cleanup_task"],
-                           agent: Optional[AgentName] = None, session_id: Optional[NonEmpty] = None,
-                           alias: Optional[NonEmpty] = None, task_id: Optional[NonEmpty] = None,
-                           confirm: bool = False, allow_uninspectable: bool = False) -> dict:
-        """Alias, archive/unarchive a chat, or preview/delete a task workspace on one host.
-
-        alias/archive/unarchive need agent and session_id; cleanup_task needs task_id and confirm=true to delete.
-        """
-        if action not in ("alias", "archive", "unarchive", "cleanup_task"):
-            return _error("action must be alias, archive, unarchive, or cleanup_task.", host)
-        if action == "cleanup_task":
-            if not task_id:
-                return _error("task_id is required for action=cleanup_task.", host)
-        elif not agent or not session_id:
-            return _error(f"agent and session_id are required for action={action}.", host)
-        result = await gateway.call(host, f"agent_manage.{action}", "agent_manage", {
-            "action": action, "agent": agent, "session_id": session_id, "alias": alias,
-            "task_id": task_id, "confirm": confirm, "allow_uninspectable": allow_uninspectable,
-        })
-        return _merge(result, host, session_id=session_id, task_id=task_id)
 
     @mcp.tool(annotations=RO, **TOOL_OPTIONS)
     async def list_instructions(host: Host, kind: Literal["instructions", "skills"] = "instructions",
@@ -350,7 +376,7 @@ def register_tools(mcp, gateway):
         })
         return _merge(result, host)
 
-    @mcp.tool(annotations=MANAGE, **TOOL_OPTIONS)
+    @mcp.tool(annotations=RW, **TOOL_OPTIONS)
     async def approve_privileged_request(host: Host, request_id: NonEmpty, code: TotpCode) -> dict:
         """Verify a user-supplied authenticator code for one pending request on this host.
 

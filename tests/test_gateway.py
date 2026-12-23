@@ -104,6 +104,28 @@ _BACKEND_BOOT = textwrap.dedent(f'''
 
 
     @mcp.tool()
+    def job_status(job_id: str, wait_seconds: int = 0, tail_lines: int = 0,
+                   log_offset: int | None = None, log_bytes: int = 4096,
+                   generation: str | None = None) -> str:
+        _log({{'tool': 'job_status', 'host_id': host_id, 'job_id': job_id, 'log_offset': log_offset}})
+        return json.dumps({{'job_id': job_id, 'status': 'running'}})
+
+
+    @mcp.tool()
+    def kill_job(job_id: str) -> str:
+        _log({{'tool': 'kill_job', 'host_id': host_id, 'job_id': job_id}})
+        return json.dumps({{'job_id': job_id, 'status': 'killed'}})
+
+
+    @mcp.tool()
+    def agent_manage(action: str, agent: str | None = None, session_id: str | None = None,
+                     alias: str | None = None, task_id: str | None = None,
+                     confirm: bool = False, allow_uninspectable: bool = False) -> str:
+        _log({{'tool': 'agent_manage', 'host_id': host_id, 'action': action, 'confirm': confirm}})
+        return json.dumps({{'action': action, 'ok': True}})
+
+
+    @mcp.tool()
     def approve_privileged_request(request_id: str, code: str) -> str:
         _log({{'tool': 'approve_privileged_request', 'host_id': host_id, 'request_id': request_id}})
         saved = json.loads(pending.read_text(encoding='utf-8')) if pending.is_file() else {{}}
@@ -385,6 +407,65 @@ class GatewayHTTPTests(_GatewayHTTPMixin, unittest.TestCase):
                                       path=f'/{_CLIENT_TOKEN}/mcp')['tools']
                 self.assertEqual(len(path_tools), 8)
 
+    def test_manage_cannot_stop_or_delete_and_remove_can(self):
+        with self.backends() as (root, ports):
+            cfg = _write_gateway_config(root / 'gw', ports['alpha'], ports['beta'])
+            with self.gateway(cfg) as (base, *_):
+                for action in ('stop', 'archive', 'cleanup_task'):
+                    denied = self.tool(base, 'manage', {'host': 'alpha', 'action': action})
+                    self.assertIn('error', denied)
+                self.assertEqual(_read_calls(root / 'alpha'), [])
+                for action in ('status', 'logs'):
+                    self.tool(base, 'manage', {'host': 'alpha', 'action': action, 'job_id': 'j1'})
+                chat = {'host': 'alpha', 'agent': 'claude', 'session_id': 's1'}
+                for action in ('alias', 'unarchive'):
+                    self.tool(base, 'manage', {**chat, 'action': action})
+                self.tool(base, 'remove', {'host': 'alpha', 'action': 'stop', 'job_id': 'j1'})
+                self.tool(base, 'remove', {**chat, 'action': 'archive'})
+                self.tool(base, 'remove', {'host': 'alpha', 'action': 'cleanup_task', 'task_id': 't1'})
+                calls = [(row['tool'], row.get('action'), row.get('confirm'))
+                         for row in _read_calls(root / 'alpha')]
+                self.assertEqual(calls, [
+                    ('job_status', None, None), ('job_status', None, None),
+                    ('agent_manage', 'alias', False), ('agent_manage', 'unarchive', False),
+                    ('kill_job', None, None),
+                    ('agent_manage', 'archive', False), ('agent_manage', 'cleanup_task', False),
+                ])
+
+    def test_list_hosts_shows_purpose_and_only_missing_operations(self):
+        with self.backends() as (root, ports):
+            cfg = _write_gateway_config(root / 'gw', ports['alpha'], ports['beta'])
+            data = json.loads(cfg.read_text())
+            data['backends']['alpha']['purpose'] = 'Main development machine'
+            data['clients'][0]['grants']['beta'] = sorted(OPERATIONS - {'job.stop'})
+            cfg.write_text(json.dumps(data))
+            with self.gateway(cfg) as (base, *_):
+                self.assertEqual(self.tool(base, 'list_hosts', {})['hosts'], [
+                    {'host': 'alpha', 'purpose': 'Main development machine'},
+                    {'host': 'beta', 'not_allowed': ['job.stop']},
+                ])
+            data['backends']['alpha']['purpose'] = 'two\nlines'
+            cfg.write_text(json.dumps(data))
+            with self.assertRaisesRegex(ValueError, 'purpose'):
+                load_config(cfg)
+
+    def test_descriptions_and_safety_hints(self):
+        with self.backends() as (root, ports):
+            cfg = _write_gateway_config(root / 'gw', ports['alpha'], ports['beta'])
+            with self.gateway(cfg) as (base, *_):
+                started = self.rpc(base, 'initialize', {
+                    'protocolVersion': '2025-06-18', 'capabilities': {},
+                    'clientInfo': {'name': 'gateway-test', 'version': '1'}})
+                self.assertIn('destructive', started['instructions'])
+                self.assertIn('list_instructions', started['instructions'])
+                tools = {row['name']: row for row in self.rpc(base, 'tools/list', {})['tools']}
+                for tool, names in (('manage', ('generation',)), ('agent_send', ('remote', 'mode')),
+                                    ('remove', ('confirm', 'allow_uninspectable'))):
+                    for name in names:
+                        self.assertTrue(tools[tool]['inputSchema']['properties'][name].get('description'), name)
+                self.assertFalse(tools['manage']['annotations']['destructiveHint'])
+                self.assertTrue(tools['remove']['annotations']['destructiveHint'])
+
     def test_run_command_routes_by_host(self):
         with self.backends() as (root, ports):
             cfg = _write_gateway_config(root / 'gw', ports['alpha'], ports['beta'])
@@ -495,7 +576,7 @@ class GatewayHTTPTests(_GatewayHTTPMixin, unittest.TestCase):
                     'host': 'alpha', 'command': 'printf bg', 'background': True,
                 })
                 self.assertEqual(job['job_id'], 'job-alpha')
-                listing = self.tool(base, 'job', {'host': 'alpha', 'action': 'list'})
+                listing = self.tool(base, 'manage', {'host': 'alpha', 'action': 'list'})
                 self.assertEqual(listing['jobs'][0]['job_id'], 'job-alpha')
                 huge = self.tool(base, 'run_command', {'host': 'alpha', 'command': 'pad:8000'})
                 self.assertTrue(huge['stdout'].startswith('alpha-ok'))

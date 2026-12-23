@@ -31,8 +31,10 @@ TAILNET = ipaddress.ip_network('100.64.0.0/10')
 REQUEST_CLIENT: ContextVar[Client | None] = ContextVar('gateway_client', default=None)
 APPROVAL_ID = re.compile(r'[0-9A-F]{10}')
 INSTRUCTIONS = (
-    'Choose a host with list_hosts. Reuse that host with returned job, session and approval IDs. '
-    'Use job for command and agent output. For a privileged request, show the target, exact operation '
+    'Choose a host with list_hosts. Call list_instructions for that host before working on it. '
+    'Reuse that host with returned job, session and approval IDs. '
+    'Confirm high-risk destructive actions with the user before running them. '
+    'Use manage for command and agent output. For a privileged request, show the target, exact operation '
     'and request ID and wait for verified host approval or a user-provided authenticator code. '
     'After approval repeat the exact original call. Never guess or echo approval codes. '
     'An unknown outcome may already have run. Inspect the target before retrying.'
@@ -44,6 +46,7 @@ class Backend:
     url: str
     token: str = field(repr=False)
     host_header: str | None = None
+    purpose: str | None = None
 
 
 @dataclass(frozen=True)
@@ -109,13 +112,18 @@ def load_config(path: Path) -> tuple[dict[str, Backend], tuple[Client, ...]]:
     for alias, spec in backend_data.items():
         if (not NAME.fullmatch(alias) or not isinstance(spec, dict)
                 or not {'url', 'token_file'} <= spec.keys()
-                or spec.keys() - {'url', 'token_file', 'host_header'}):
+                or spec.keys() - {'url', 'token_file', 'host_header', 'purpose'}):
             raise ValueError('Invalid gateway backend definition.')
         header = spec.get('host_header')
         if header is not None and (not isinstance(header, str) or not re.fullmatch(r'[a-zA-Z0-9.\[\]:-]+', header)):
             raise ValueError('Invalid backend Host header.')
-        # This option is used for a backend's existing DNS-rebinding checks.
-        backends[alias] = Backend(_endpoint(spec['url']), _token(path.parent, spec['token_file']), header)
+        purpose = spec.get('purpose')
+        if purpose is not None and (not isinstance(purpose, str) or not 1 <= len(purpose) <= 200
+                                    or not purpose.isprintable()):
+            raise ValueError('A backend purpose must be 1-200 printable characters.')
+        # host_header is used for a backend's existing DNS-rebinding checks.
+        backends[alias] = Backend(_endpoint(spec['url']), _token(path.parent, spec['token_file']),
+                                  header, purpose)
     if len({backend.url for backend in backends.values()}) != len(backends):
         raise ValueError('A backend URL can only have one gateway host alias.')
     clients = []
@@ -159,8 +167,18 @@ class Gateway:
         self.pending: dict[tuple[str, str], float] = {}
 
     def hosts(self):
+        """Granted hosts with their purpose, listing only what each one does not allow."""
+        from .gateway_tools import OPERATIONS
         client = REQUEST_CLIENT.get()
-        return [{'host': host, 'operations': sorted(actions)} for host, actions in sorted(client.grants.items())] if client else []
+        rows = []
+        for host, actions in sorted(client.grants.items()) if client else ():
+            row = {'host': host}
+            if self.backends[host].purpose:
+                row['purpose'] = self.backends[host].purpose
+            if OPERATIONS - actions:
+                row['not_allowed'] = sorted(OPERATIONS - actions)
+            rows.append(row)
+        return rows
 
     async def call(self, host, operation, backend_tool, args):
         client = REQUEST_CLIENT.get()
