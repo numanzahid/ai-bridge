@@ -54,6 +54,9 @@ curl --fail http://127.0.0.1:8765/healthz
 - **Check from the client:** login works, 18 tools listed, a harmless call works, a wrong
   token is refused. `/healthz` alone doesn't prove the client works.
 
+If this host also runs the [gateway](gateway.md), restart it too:
+`systemctl --user restart ai-bridge-gateway`. The installer doesn't.
+
 **Rollback:** `bash install.sh --rollback` (or pass a release path), then restart.
 It switches code only: not config, credentials, state, or work already done.
 
@@ -83,6 +86,9 @@ Tests use fake commands. Check real sudo, systemd, restart, rollback and uninsta
 1. Generate a long random token; store it in a password manager.
 2. `sudoedit /etc/ai-bridge/ai-bridge.env` and replace `AI_BRIDGE_TOKEN`.
 3. Restart, update the client connector, and confirm the old token fails.
+
+Behind the [gateway](gateway.md#operate), this token is used by the gateway, not by
+your client: update its token file instead of the connector.
 
 Never put tokens in commands, chat or logs. Sudo password: see [setup](setup.md#sudo-credentials).
 

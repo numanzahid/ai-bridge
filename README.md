@@ -11,6 +11,14 @@ no local model or extra API key is needed.
 MCP client → HTTPS + token → tunnel → 127.0.0.1:8765 → shell, files, jobs, agents
 ```
 
+Running more than one machine? The [gateway](docs/gateway.md) puts them behind one
+connector with eight tools, and each call names its `host`:
+
+```text
+MCP client -> HTTPS + token -> gateway -> this host's bridge
+                                       -> other bridges over a private network
+```
+
 > **This is remote admin access.** The token grants the service user's access,
 > including root through sudo. Read [SECURITY.md](SECURITY.md) before exposing it.
 
@@ -48,7 +56,8 @@ See [local agent instructions](docs/instructions-guide.md).
 ## Docs
 
 - [Setup](docs/setup.md): install choices, HTTPS, client connection, settings
-- [Tools](docs/reference.md): the 18 tools with examples
+- [Tools](docs/reference.md): the 18 standalone tools with examples
+- [Gateway](docs/gateway.md): route to several private hosts through one eight-tool connector
 - [Sudo approval](docs/sudo-approval.md): approve privileged calls on the host or with a phone authenticator
 - [Operations](docs/operations.md): deploy, rollback, troubleshooting, uninstall
 - [Releasing](docs/releasing.md): versions and release steps

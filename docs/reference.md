@@ -4,6 +4,9 @@ The bridge exposes 18 MCP tools. The system tools are the core; coding agents ar
 optional add-on that reuses them (agent turns are jobs). `tools/list` has exact
 parameters. Every tool runs as the service user; one token can call all of them.
 
+These are the standalone tools. The [gateway](gateway.md) exposes eight tools across
+several hosts.
+
 ## System
 
 | Tool | Purpose | Example request |

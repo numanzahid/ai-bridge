@@ -51,6 +51,7 @@ Keep `AI_BRIDGE_HOST=127.0.0.1`. Point an HTTPS tunnel or reverse proxy you cont
 | Bearer header (preferred) | URL `https://bridge.example.com/mcp` + header `Authorization: Bearer <TOKEN>` |
 | Token in path | `https://bridge.example.com/<TOKEN>/mcp` ("No authentication" in the client) |
 
+- For several machines behind one connector, set up the [gateway](gateway.md) instead.
 - Enter the token only in the host and connector settings, never in chat or commands.
 - `/healthz` only shows the server is up. Confirm the client lists 18 tools.
 - Keep the client's action approvals on.
@@ -90,6 +91,7 @@ Edit `/etc/ai-bridge/ai-bridge.env` with `sudoedit` (literal values, no shell sy
 | `AI_BRIDGE_CONFIG_DIR` / `AI_BRIDGE_STATE_DIR` | `~/.config/ai-bridge` / `~/.local/state/ai-bridge` |
 | `AI_BRIDGE_SKILL_DIRS` | Skill folders, colon-separated |
 | `AI_BRIDGE_MAX_OUTPUT_CHARS` | `30000` per response |
+| `AI_BRIDGE_RESPONSE_PROFILE` | `default`. `compact` returns [smaller replies](gateway.md#compact-responses-without-the-gateway) |
 | `AI_BRIDGE_CAPTURE_BYTES` / `AI_BRIDGE_JOB_LOG_BYTES` / `AI_BRIDGE_AUDIT_BYTES` | 256 KiB / 4 MiB / 2 MiB |
 | `AI_BRIDGE_RETENTION_DAYS` | `0` (keep jobs forever) |
 | `AI_BRIDGE_SUDO_PASSWORD_FILE` | Overrides the systemd credential |

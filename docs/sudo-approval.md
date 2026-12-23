@@ -195,11 +195,11 @@ root, so approvals don't apply there.
 
 Nothing on the host changes until a release with approvals is activated.
 
-1. Stage and activate on Workspace (see [operations](operations.md#updates-and-rollback)), restart.
+1. Stage and activate on one host (see [operations](operations.md#updates-and-rollback)), restart.
 2. Check `system_info` shows `sudo_approval: required…`.
 3. Health check: ask the AI for `run_command("id -u", sudo=true)`. Expect `approval_required`,
    approve it, repeat, expect `0`.
-4. Then devdocker, homelab and flyinmv-lab, one at a time.
+4. Then the other hosts, one at a time.
 5. Clients need no change. Reconnect them so they get the new instructions.
 
 The stored sudo password and existing client connections keep working unchanged: approved

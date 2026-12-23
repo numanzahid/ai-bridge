@@ -5,6 +5,17 @@ see [releasing](docs/releasing.md) for when to bump which part.
 
 ## [Unreleased]
 
+## [3.5.0] - 2026-12-23
+
+### Added
+- Optional [multi-host gateway](docs/gateway.md): one connector with eight tools, explicit `host` routing,
+  per-client grants, private backends and approval on the target host.
+- Opt-in compact responses for standalone connectors (`AI_BRIDGE_RESPONSE_PROFILE=compact`), and an
+  optional `max_output_bytes` on `agent_send`.
+
+### Fixed
+- Keep the exact request and execution status in approval responses that exceed the output limit.
+
 ## [3.4.0] - 2026-12-06
 
 ### Added

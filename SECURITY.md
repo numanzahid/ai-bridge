@@ -26,6 +26,14 @@ or paths. Test only systems you're authorized to test. No response time is promi
 - **No undo:** stop, cancel and rollback can't reverse completed work. Detached jobs
   can outlive a restart.
 
+## Gateway
+
+The optional [gateway](docs/gateway.md) holds every backend's token, so its host and
+service account must be trusted as much as all the backends together. One client
+token can reach every host it has grants for; publishing it exposes them all. Grants
+limit which tools a client can call, but shell or agent access on a host gives that
+service account's full reach. Keep backends on a private network.
+
 ## Sudo approval
 
 Privileged calls (`sudo=true`, `remote_sudo=true`) wait for a host decision or, after optional
