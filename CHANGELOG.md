@@ -5,6 +5,8 @@ see [releasing](docs/releasing.md) for when to bump which part.
 
 ## [Unreleased]
 
+## [4.1.0] - 2026-12-24
+
 ### Added
 - `install.sh --follow-current`: an opt-in service override so updates and restarts need no password,
   with automatic return to the previous release if a new one does not start.
