@@ -24,6 +24,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 import uvicorn
 
 from . import __version__
+from .icons import icons
 
 NAME = re.compile(r'[a-z][a-z0-9-]{0,62}')
 TOKEN = re.compile(r'[A-Za-z0-9_-]{32,256}')
@@ -302,7 +303,8 @@ class Auth:
 
 def build_app(gateway: Gateway, allowed_hosts: list[str], allowed_origins: list[str] | None = None):
     from .gateway_tools import register_tools
-    server = MCPServer(name='ai-bridge-gateway', version=__version__, instructions=INSTRUCTIONS)
+    server = MCPServer(name='ai-bridge-gateway', title='AI Bridge', version=__version__, icons=icons(),
+                       instructions=INSTRUCTIONS)
     register_tools(server, gateway)
     security = TransportSecuritySettings(enable_dns_rebinding_protection=True,
                                           allowed_hosts=allowed_hosts, allowed_origins=allowed_origins or [])

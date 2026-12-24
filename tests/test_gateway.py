@@ -458,6 +458,8 @@ class GatewayHTTPTests(_GatewayHTTPMixin, unittest.TestCase):
                     'clientInfo': {'name': 'gateway-test', 'version': '1'}})
                 self.assertIn('destructive', started['instructions'])
                 self.assertIn('list_instructions', started['instructions'])
+                self.assertEqual([icon['sizes'] for icon in started['serverInfo']['icons']],
+                                 [['128x128'], ['48x48']])
                 tools = {row['name']: row for row in self.rpc(base, 'tools/list', {})['tools']}
                 for tool, names in (('manage', ('generation',)), ('agent_send', ('remote', 'mode')),
                                     ('remove', ('confirm', 'allow_uninspectable'))):
