@@ -5,6 +5,12 @@ see [releasing](docs/releasing.md) for when to bump which part.
 
 ## [Unreleased]
 
+## [4.2.0] - 2026-12-24
+
+### Changed
+- New AI Bridge icon: one front door to several hosts.
+- The gateway now sends the icon and the title "AI Bridge" to clients.
+
 ## [4.1.0] - 2026-12-24
 
 ### Added
